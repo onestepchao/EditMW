@@ -20,7 +20,7 @@ use editroom_core::{
     ZoomMode, ZoomMove,
 };
 use editroom_export::{ExportCodec, ExportFormat, ExportQuality, ExportSettings, ExportShape};
-use editroom_media::probe_media;
+use editroom_media::{is_supported_media_path, probe_media};
 use editroom_render::{built_in_look_names, CubeLut};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -902,6 +902,12 @@ pub fn call_tool(
             for path in &paths {
                 if !path.exists() {
                     return Err(format!("No file at {}", path.display()));
+                }
+                if !is_supported_media_path(path) {
+                    return Err(format!(
+                        "{} is not a supported media file.",
+                        path.display()
+                    ));
                 }
             }
             let imported = backend.import_files(&paths)?;

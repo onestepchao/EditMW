@@ -121,6 +121,7 @@ unsafe impl Send for VideoDecoder {}
 impl VideoDecoder {
     pub fn open(path: impl AsRef<Path>, prefer_hw: bool) -> Result<Self, String> {
         let path_ref = path.as_ref();
+        crate::ensure_supported_media_path(path_ref)?;
         let path_str = path_ref
             .to_str()
             .ok_or_else(|| format!("non-UTF8 path: {}", path_ref.display()))?;
@@ -301,6 +302,7 @@ impl DecodedAudio {
 
 pub fn decode_audio_stereo(path: impl AsRef<Path>, sample_rate: u32) -> Result<DecodedAudio, String> {
     let path_ref = path.as_ref();
+    crate::ensure_supported_media_path(path_ref)?;
     let path_str = path_ref
         .to_str()
         .ok_or_else(|| format!("non-UTF8 path: {}", path_ref.display()))?;

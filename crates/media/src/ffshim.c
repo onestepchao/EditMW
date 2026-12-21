@@ -199,7 +199,8 @@ static double frame_pts_seconds(const ErVideoDecoder *d, const AVFrame *f) {
 }
 
 static int step_raw_frame(ErVideoDecoder *d, AVFrame **out_cpu_frame, double *out_pts_sec) {
-    for (;;) {
+    /* 防止损坏流或时间戳异常时在读包循环里卡死 */
+    for (int guard = 0; guard < 200000; guard++) {
         int ret = avcodec_receive_frame(d->dec, d->frame);
         if (ret == 0) {
             double pts = frame_pts_seconds(d, d->frame);
@@ -241,6 +242,7 @@ static int step_raw_frame(ErVideoDecoder *d, AVFrame **out_cpu_frame, double *ou
         }
         av_packet_unref(d->pkt);
     }
+    return -3; // 超过步进上限
 }
 
 static int pack_frame_to_buffer(
@@ -395,7 +397,10 @@ int er_video_decode_at(
 
     int have_candidate = 0;
     double best_pts = 0.0;
-    for (;;) {
+    double prev_pts = -1e9;
+    int stagnant = 0;
+    /* GOP 内步进；PTS 不前进或超过上限则失败，交给上层软件解码回退 */
+    for (int guard = 0; guard < 20000; guard++) {
         AVFrame *cpu = NULL;
         double pts = 0.0;
         int st = step_raw_frame(d, &cpu, &pts);
@@ -403,6 +408,18 @@ int er_video_decode_at(
         if (st == 0) {
             return have_candidate ? 1 : 0;
         }
+        /* B 帧 PTS 可能回退，只把时间戳完全不前进视为卡住 */
+        if (fabs(pts - prev_pts) <= 1e-6) {
+            stagnant++;
+            if (stagnant >= 120) {
+                av_frame_unref(d->frame);
+                av_frame_unref(d->sw_frame);
+                return -3;
+            }
+        } else {
+            stagnant = 0;
+        }
+        prev_pts = pts;
 
         if (pts + half_frame >= target_sec) {
             int rc = pack_frame_to_buffer(d, cpu, out_w, out_h, out_buf, out_pix_kind, out_full_range);
@@ -424,6 +441,7 @@ int er_video_decode_at(
         av_frame_unref(d->frame);
         av_frame_unref(d->sw_frame);
     }
+    return have_candidate ? 1 : -3;
 }
 
 /// Decodes the entire primary audio stream of `path` to interleaved stereo f32 at `target_rate`.

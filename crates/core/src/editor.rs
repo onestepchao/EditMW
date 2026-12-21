@@ -321,9 +321,28 @@ impl EditorState {
     }
 
     /// Commits a coalesced live edit onto the undo stack.
+    /// If any clip was moved or resized onto another clip on the same track, the colliding
+    /// clip is automatically moved to a free track of the same kind (creating one if needed).
     pub fn commit_live(&mut self) {
         if let Some(snapshot) = self.live_snapshot.take() {
             if snapshot != self.project {
+                let moved_ids: HashSet<Uuid> = self
+                    .project
+                    .clips
+                    .iter()
+                    .filter(|c| match snapshot.clip(c.id) {
+                        Some(old) => {
+                            old.track_id != c.track_id
+                                || (old.start - c.start).abs() > 1e-6
+                                || (old.duration - c.duration).abs() > 1e-6
+                        }
+                        None => true,
+                    })
+                    .map(|c| c.id)
+                    .collect();
+                if !moved_ids.is_empty() {
+                    self.project.separate_track_overlaps(&moved_ids);
+                }
                 self.undo_stack.push(snapshot);
                 if self.undo_stack.len() > Self::MAX_UNDO {
                     self.undo_stack.remove(0);
@@ -1715,7 +1734,16 @@ impl WorkspaceState {
         if !self.active().is_blank() {
             self.new_tab();
         }
-        self.active_mut().open_from(path)
+        let found = self.active_mut().open_from(path)?;
+        if self
+            .active_mut()
+            .project
+            .separate_track_overlaps(&HashSet::new())
+            > 0
+        {
+            self.active_mut().is_dirty = true;
+        }
+        Ok(found)
     }
 
     pub fn close_tab(&mut self, index: usize) {

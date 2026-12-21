@@ -827,3 +827,55 @@ fn upstream_v1312_models_roundtrip_group_reverse_copy_paste_and_move_tab() {
     assert_eq!(ws.active_index, 0);
     let _ = fs::remove_dir_all(&rec);
 }
+
+#[test]
+fn overlapping_audio_and_dragged_clips_move_to_free_track() {
+    let mut ed = EditorState::new("no-stack");
+    let a1 = ed.project.audio_tracks[0].id;
+    let a2 = ed.project.audio_tracks[1].id;
+    let c1 = Clip::new(a1, ClipKind::Audio, None, 0.0, 5.0);
+    let c2 = Clip::new(a1, ClipKind::Audio, None, 6.0, 4.0);
+    let c1_id = c1.id;
+    let c2_id = c2.id;
+    ed.project.clips.extend([c1, c2]);
+
+    // 1) Drag c2 on A1 onto c1 (t=2.0..6.0) -> c1 stays on A1, c2 moves to free A2 on commit_live
+    ed.live(|p| {
+        p.clips.iter_mut().find(|c| c.id == c2_id).unwrap().start = 2.0;
+    });
+    ed.commit_live();
+    assert_eq!(ed.project.clip(c1_id).unwrap().track_id, a1);
+    assert_eq!(ed.project.clip(c2_id).unwrap().track_id, a2);
+    assert!((ed.project.clip(c2_id).unwrap().start - 2.0).abs() < 1e-6);
+
+    // 2) Add a third audio clip overlapping both A1 and A2 -> creates A3 automatically
+    let c3 = Clip::new(a1, ClipKind::Audio, None, 3.0, 2.0);
+    let c3_id = c3.id;
+    ed.project.clips.push(c3);
+    let moved = ed.project.separate_track_overlaps(&HashSet::new());
+    assert_eq!(moved, 1);
+    assert_eq!(ed.project.audio_tracks.len(), 3);
+    let a3 = ed.project.audio_tracks[2].id;
+    assert_eq!(ed.project.clip(c3_id).unwrap().track_id, a3);
+
+    // 3) Opening a saved .room file that already has stacked A1 audio clips separates them cleanly
+    let dir = temp_test_dir("open_overlap");
+    let room = dir.join("stacked.room");
+    let mut bad = Project::default();
+    let ba1 = bad.audio_tracks[0].id;
+    let ba2 = bad.audio_tracks[1].id;
+    let x = Clip::new(ba1, ClipKind::Audio, None, 0.0, 4.0);
+    let y = Clip::new(ba1, ClipKind::Audio, None, 1.0, 3.0);
+    let x_id = x.id;
+    let y_id = y.id;
+    bad.clips.extend([x, y]);
+    fs::write(&room, SavedDocument::new(bad).to_json_pretty().unwrap()).unwrap();
+
+    let mut ws = WorkspaceState::new(dir.join("rec"));
+    ws.open_project(&room).unwrap();
+    assert_eq!(ws.active().project.clip(x_id).unwrap().track_id, ba1);
+    assert_eq!(ws.active().project.clip(y_id).unwrap().track_id, ba2);
+    assert!(ws.active().is_dirty);
+
+    let _ = fs::remove_dir_all(&dir);
+}

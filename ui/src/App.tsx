@@ -41,6 +41,9 @@ import {
   type TabSummary,
 } from "./types";
 
+const MEDIA_FILE_RE =
+  /\.(mp4|mov|mkv|webm|mxf|avi|wav|m4a|mp3|aac|flac|jpg|jpeg|png|webp)$/i;
+
 const EMPTY_PROJECT: Project = {
   width: 1920,
   height: 1080,
@@ -265,7 +268,7 @@ export default function App() {
             const paths = payload.paths ?? [];
             if (paths.length === 0) return;
             const roomFiles = paths.filter((p) => /\.(room|cutplay)$/i.test(p));
-            const mediaFiles = paths.filter((p) => !/\.(room|cutplay)$/i.test(p));
+            const mediaFiles = paths.filter((p) => MEDIA_FILE_RE.test(p));
             for (const rf of roomFiles) {
               try {
                 const snap = await api.openProjectFile(rf);
@@ -408,24 +411,47 @@ export default function App() {
   );
 
   // Project live/mutate wrappers
-  const handleLiveProject = useCallback((next: Project) => {
-    setProject(next);
-    api
-      .applyProject(next, true)
-      .then(() => setRenderNonce((n) => n + 1))
-      .catch(() => {});
+  const pendingLiveRef = useRef<Project | null>(null);
+  const editChainRef = useRef(Promise.resolve());
+
+  const enqueueEdit = useCallback((task: () => Promise<void>) => {
+    editChainRef.current = editChainRef.current.then(task).catch(() => {});
   }, []);
 
+  const flushPendingLive = useCallback(async () => {
+    while (pendingLiveRef.current) {
+      const next = pendingLiveRef.current;
+      pendingLiveRef.current = null;
+      await api.applyProject(next, true);
+      setRenderNonce((n) => n + 1);
+    }
+  }, []);
+
+  const handleLiveProject = useCallback(
+    (next: Project) => {
+      setProject(next);
+      pendingLiveRef.current = next;
+      enqueueEdit(flushPendingLive);
+    },
+    [enqueueEdit, flushPendingLive],
+  );
+
   const handleCommitProject = useCallback(() => {
-    api.commitLive().then(applySnapshot).catch(() => {});
-  }, [applySnapshot]);
+    enqueueEdit(async () => {
+      await flushPendingLive();
+      applySnapshot(await api.commitLive());
+    });
+  }, [applySnapshot, enqueueEdit, flushPendingLive]);
 
   const handleMutateProject = useCallback(
     (next: Project) => {
       setProject(next);
-      api.applyProject(next, false).then(applySnapshot).catch(() => {});
+      enqueueEdit(async () => {
+        await flushPendingLive();
+        applySnapshot(await api.applyProject(next, false));
+      });
     },
-    [applySnapshot],
+    [applySnapshot, enqueueEdit, flushPendingLive],
   );
 
   // File / Import / Tab actions

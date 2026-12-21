@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 
 use editroom_analysis::load_cached_transcript;
@@ -28,12 +29,29 @@ pub struct ProjectPlayback {
     blend_preview: Mutex<Option<(Uuid, BlendMode)>>,
     decoders: Mutex<HashMap<Uuid, VideoDecoder>>,
     renderer: Mutex<Option<SceneRenderer>>,
+    /// 串行后台索引队列，避免每个视频各开一条解码线程。
+    index_tx: Mutex<Sender<Uuid>>,
+    /// 串行化整段混音重建，避免多次编辑同时重混。
+    sync_lock: Mutex<()>,
 }
 
 impl ProjectPlayback {
     pub fn new() -> Self {
         let media = Arc::new(MediaStore::new(48_000));
         let audio = Arc::new(AudioEngine::new(4.0));
+        let (index_tx, index_rx) = mpsc::channel::<Uuid>();
+        let media_bg = Arc::clone(&media);
+        std::thread::Builder::new()
+            .name("media-index".into())
+            .spawn(move || {
+                while let Ok(id) = index_rx.recv() {
+                    PlaybackGate::wait_until_idle();
+                    let _ = media_bg.build_scrub_cache(id);
+                    PlaybackGate::wait_until_idle();
+                    let _ = media_bg.build_scrub_strip(id);
+                }
+            })
+            .expect("spawn media-index worker");
         Self {
             media,
             audio,
@@ -43,30 +61,23 @@ impl ProjectPlayback {
             blend_preview: Mutex::new(None),
             decoders: Mutex::new(HashMap::new()),
             renderer: Mutex::new(None),
+            index_tx: Mutex::new(index_tx),
+            sync_lock: Mutex::new(()),
         }
     }
 
     pub fn import_file(&self, path: &Path, existing_id: Option<Uuid>) -> Result<MediaAsset, String> {
         let asset = self.media.import_file(path, existing_id)?;
-        // Spawn background ScrubCache + ScrubStrip preparation yielding to PlaybackGate
+        // 视频 scrub 缓存改走单线程队列，打开大工程时不再瞬间拉起上百条解码线程。
         if asset.kind == editroom_core::MediaKind::Video {
-            let media_bg = Arc::clone(&self.media);
-            let id = asset.id;
-            std::thread::Builder::new()
-                .name("media-index".into())
-                .spawn(move || {
-                    PlaybackGate::wait_until_idle();
-                    let _ = media_bg.build_scrub_cache(id);
-                    PlaybackGate::wait_until_idle();
-                    let _ = media_bg.build_scrub_strip(id);
-                })
-                .ok();
+            let _ = self.index_tx.lock().send(asset.id);
         }
         Ok(asset)
     }
 
     /// Re-syncs audio mix, scrubber buffer, duration, and active project snapshot after any edit.
     pub fn sync_project(&self, project: &Project) {
+        let _guard = self.sync_lock.lock();
         for c in &project.clips {
             if c.kind == ClipKind::Audio && c.plays_backwards() {
                 if let Some(aid) = c.asset_id {
@@ -77,6 +88,14 @@ impl ProjectPlayback {
         *self.project.lock() = project.clone();
         self.audio.set_duration(project.duration().max(0.05));
         self.audio.load_project_mix(project, &self.media);
+        self.set_caption_layers(rebuild_caption_layers(project));
+    }
+
+    /// 拖动滑杆时只更新预览用工程快照，不重混整段音频、不重绘 scrubber。
+    pub fn sync_project_live(&self, project: &Project) {
+        let _guard = self.sync_lock.lock();
+        *self.project.lock() = project.clone();
+        self.audio.set_duration(project.duration().max(0.05));
         self.set_caption_layers(rebuild_caption_layers(project));
     }
 

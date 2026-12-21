@@ -68,9 +68,33 @@ pub struct ProbedMedia {
     pub has_alpha: bool,
 }
 
+/// 判断路径扩展名是否属于可导入的音视频/图片。
+pub fn is_supported_media_path(path: impl AsRef<Path>) -> bool {
+    path.as_ref()
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| {
+            let lower = ext.to_ascii_lowercase();
+            crate::SUPPORTED_MEDIA_EXTENSIONS
+                .iter()
+                .any(|ok| *ok == lower)
+        })
+        .unwrap_or(false)
+}
+
+/// 非媒体文件直接拒绝，避免 FFmpeg 把 JSON 误当成 TED 字幕去解析。
+pub fn ensure_supported_media_path(path: &Path) -> Result<(), String> {
+    if is_supported_media_path(path) {
+        Ok(())
+    } else {
+        Err(format!("unsupported media file: {}", path.display()))
+    }
+}
+
 /// Probes any video, audio, or still image file using FFmpeg.
 pub fn probe_media(path: impl AsRef<Path>) -> Result<ProbedMedia, String> {
     let path_ref = path.as_ref();
+    ensure_supported_media_path(path_ref)?;
     let path_str = path_ref
         .to_str()
         .ok_or_else(|| format!("non-UTF8 path: {}", path_ref.display()))?;
@@ -123,6 +147,7 @@ pub fn grab_rgba_frame(
         return Err("audio files have no picture frame".into());
     }
     let path_ref = path.as_ref();
+    ensure_supported_media_path(path_ref)?;
     let path_str = path_ref
         .to_str()
         .ok_or_else(|| format!("non-UTF8 path: {}", path_ref.display()))?;
@@ -207,6 +232,7 @@ impl MediaStore {
         existing_id: Option<Uuid>,
     ) -> Result<MediaAsset, String> {
         let path_ref = path.as_ref();
+        ensure_supported_media_path(path_ref)?;
         let probed = probe_media(path_ref)?;
         let name = path_ref
             .file_name()

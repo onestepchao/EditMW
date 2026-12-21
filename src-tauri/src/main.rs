@@ -80,6 +80,37 @@ fn default_recovery_dir() -> PathBuf {
     updater::app_data_root().join("Recovery")
 }
 
+/// 把会阻塞的解码/导入工作丢到 blocking 线程池，避免卡住 Tauri 主线程。
+async fn run_blocking<T, F>(f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("background task error: {e}"))
+}
+
+/// 在后台线程改工程并重混音频，避免 `sync_project` 卡住界面。
+async fn run_project_edit<F>(
+    workspace: Arc<Mutex<WorkspaceState>>,
+    playback: Arc<ProjectPlayback>,
+    edit: F,
+) -> Result<EditorSnapshot, String>
+where
+    F: FnOnce(&mut WorkspaceState) + Send + 'static,
+{
+    run_blocking(move || {
+        let mut ws = workspace.lock();
+        edit(&mut ws);
+        let snap = build_snapshot(&ws);
+        drop(ws);
+        playback.sync_project(&snap.project);
+        snap
+    })
+    .await
+}
+
 #[derive(Serialize)]
 struct AppInfo {
     name: &'static str,
@@ -155,29 +186,41 @@ fn set_preview_viewport(
 }
 
 #[tauri::command]
-fn pull_preview_frame(state: State<'_, AppState>, last_seq: u64) -> Response {
-    if let Some(eng) = state.preview.lock().clone() {
-        if let Some(pkt) = eng.pull_frame_if_newer(last_seq) {
+async fn pull_preview_frame(state: State<'_, AppState>, last_seq: u64) -> Result<Response, String> {
+    let preview = state.preview.lock().clone();
+    run_blocking(move || {
+        if let Some(eng) = preview {
+            if let Some(pkt) = eng.pull_frame_if_newer(last_seq) {
+                return Response::new((*pkt).clone());
+            }
+        }
+        Response::new(Vec::new())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_playback(state: State<'_, AppState>, playing: bool) -> Result<(), String> {
+    let preview = state.preview.lock().clone();
+    run_blocking(move || {
+        if let Some(eng) = preview {
+            eng.set_playing(playing);
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn scrub_timeline(state: State<'_, AppState>, time_sec: f64) -> Result<Response, String> {
+    let preview = state.preview.lock().clone();
+    run_blocking(move || {
+        if let Some(eng) = preview {
+            let (_ms, pkt) = eng.scrub_and_packet(time_sec);
             return Response::new((*pkt).clone());
         }
-    }
-    Response::new(Vec::new())
-}
-
-#[tauri::command]
-fn set_playback(state: State<'_, AppState>, playing: bool) {
-    if let Some(eng) = state.preview.lock().clone() {
-        eng.set_playing(playing);
-    }
-}
-
-#[tauri::command]
-fn scrub_timeline(state: State<'_, AppState>, time_sec: f64) -> Response {
-    if let Some(eng) = state.preview.lock().clone() {
-        let (_ms, pkt) = eng.scrub_and_packet(time_sec);
-        return Response::new((*pkt).clone());
-    }
-    Response::new(Vec::new())
+        Response::new(Vec::new())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -243,7 +286,7 @@ fn ensure_project_assets_loaded(playback: &ProjectPlayback, project: &Project) {
     for asset in &project.assets {
         if playback.media.get(asset.id).is_none() {
             let p = Path::new(asset.effective_path());
-            if p.exists() {
+            if p.exists() && editroom_media::is_supported_media_path(p) {
                 let _ = playback.import_file(p, Some(asset.id));
             }
         }
@@ -267,24 +310,34 @@ fn active_project(state: State<'_, AppState>) -> Project {
 }
 
 #[tauri::command]
-fn new_tab(state: State<'_, AppState>) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    ws.new_tab();
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+async fn new_tab(state: State<'_, AppState>) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_blocking(move || {
+        let mut ws = workspace.lock();
+        ws.new_tab();
+        let snap = build_snapshot(&ws);
+        drop(ws);
+        playback.sync_project(&snap.project);
+        snap
+    })
+    .await
 }
 
 #[tauri::command]
-fn select_tab(state: State<'_, AppState>, index: usize) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    ws.select(index);
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    ensure_project_assets_loaded(&state.playback, &snap.project);
-    state.playback.sync_project(&snap.project);
-    snap
+async fn select_tab(state: State<'_, AppState>, index: usize) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_blocking(move || {
+        let mut ws = workspace.lock();
+        ws.select(index);
+        let snap = build_snapshot(&ws);
+        drop(ws);
+        ensure_project_assets_loaded(&playback, &snap.project);
+        playback.sync_project(&snap.project);
+        snap
+    })
+    .await
 }
 
 #[tauri::command]
@@ -295,119 +348,170 @@ fn move_tab(state: State<'_, AppState>, from_index: usize, to_index: usize) -> E
 }
 
 #[tauri::command]
-fn close_tab(state: State<'_, AppState>, index: usize) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    ws.close_tab(index);
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    ensure_project_assets_loaded(&state.playback, &snap.project);
-    state.playback.sync_project(&snap.project);
-    snap
+async fn close_tab(state: State<'_, AppState>, index: usize) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_blocking(move || {
+        let mut ws = workspace.lock();
+        ws.close_tab(index);
+        let snap = build_snapshot(&ws);
+        drop(ws);
+        ensure_project_assets_loaded(&playback, &snap.project);
+        playback.sync_project(&snap.project);
+        snap
+    })
+    .await
 }
 
 #[tauri::command]
-fn close_other_tabs(state: State<'_, AppState>, index: usize) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    ws.select(index);
-    let keep_slot = ws.active().slot.clone();
-    let mut i = 0;
-    while ws.tabs.len() > 1 && i < ws.tabs.len() {
-        if ws.tabs[i].slot != keep_slot {
-            ws.close_tab(i);
-        } else {
-            i += 1;
+async fn close_other_tabs(state: State<'_, AppState>, index: usize) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_blocking(move || {
+        let mut ws = workspace.lock();
+        ws.select(index);
+        let keep_slot = ws.active().slot.clone();
+        let mut i = 0;
+        while ws.tabs.len() > 1 && i < ws.tabs.len() {
+            if ws.tabs[i].slot != keep_slot {
+                ws.close_tab(i);
+            } else {
+                i += 1;
+            }
         }
-    }
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+        let snap = build_snapshot(&ws);
+        drop(ws);
+        playback.sync_project(&snap.project);
+        snap
+    })
+    .await
 }
 
 #[tauri::command]
-fn open_project_file(state: State<'_, AppState>, path: String) -> Result<EditorSnapshot, String> {
-    let mut ws = state.workspace.lock();
-    ws.open_project(Path::new(&path))?;
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    ensure_project_assets_loaded(&state.playback, &snap.project);
-    state.playback.sync_project(&snap.project);
-    Ok(snap)
+async fn open_project_file(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_blocking(move || {
+        let mut ws = workspace.lock();
+        ws.open_project(Path::new(&path))?;
+        let snap = build_snapshot(&ws);
+        drop(ws);
+        ensure_project_assets_loaded(&playback, &snap.project);
+        playback.sync_project(&snap.project);
+        Ok(snap)
+    })
+    .await?
 }
 
 #[tauri::command]
-fn save_project_file(state: State<'_, AppState>, path: Option<String>) -> Result<EditorSnapshot, String> {
-    let mut ws = state.workspace.lock();
-    let rdir = ws.recovery_dir.clone();
-    let target = match path {
-        Some(p) => PathBuf::from(p),
-        None => ws
-            .active()
-            .file_path
-            .clone()
-            .ok_or_else(|| "project has no file path; pass an explicit path".to_string())?,
-    };
-    ws.active_mut().save_to(&target, Some(&rdir))?;
-    Ok(build_snapshot(&ws))
+async fn save_project_file(
+    state: State<'_, AppState>,
+    path: Option<String>,
+) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    run_blocking(move || {
+        let mut ws = workspace.lock();
+        let rdir = ws.recovery_dir.clone();
+        let target = match path {
+            Some(p) => PathBuf::from(p),
+            None => ws
+                .active()
+                .file_path
+                .clone()
+                .ok_or_else(|| "project has no file path; pass an explicit path".to_string())?,
+        };
+        ws.active_mut().save_to(&target, Some(&rdir))?;
+        Ok(build_snapshot(&ws))
+    })
+    .await?
 }
 
 #[tauri::command]
-fn project_undo(state: State<'_, AppState>) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    ws.active_mut().undo();
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+async fn project_undo(state: State<'_, AppState>) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_blocking(move || {
+        let mut ws = workspace.lock();
+        ws.active_mut().undo();
+        let snap = build_snapshot(&ws);
+        drop(ws);
+        playback.sync_project(&snap.project);
+        snap
+    })
+    .await
 }
 
 #[tauri::command]
-fn project_redo(state: State<'_, AppState>) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    ws.active_mut().redo();
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+async fn project_redo(state: State<'_, AppState>) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_blocking(move || {
+        let mut ws = workspace.lock();
+        ws.active_mut().redo();
+        let snap = build_snapshot(&ws);
+        drop(ws);
+        playback.sync_project(&snap.project);
+        snap
+    })
+    .await
 }
 
 #[tauri::command]
-fn project_apply(state: State<'_, AppState>, project: Project, live: bool) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    let ed = ws.active_mut();
-    if live {
-        ed.live(|p| *p = project);
-    } else {
-        ed.mutate(|p| *p = project);
-    }
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    if live {
-        // Click-free real-time EQ & track gain updates while dragging sliders
-        let gains: std::collections::HashMap<Uuid, f32> = snap
-            .project
-            .audio_tracks
-            .iter()
-            .map(|t| (t.id, editroom_core::db_to_linear(t.gain_db) as f32))
-            .collect();
-        state.playback.audio.set_track_gains(&gains);
-        state
-            .playback
-            .audio
-            .set_equalizers(&snap.project.equalizer_spans());
-    }
-    state.playback.sync_project(&snap.project);
-    snap
+async fn project_apply(
+    state: State<'_, AppState>,
+    project: Project,
+    live: bool,
+) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_blocking(move || {
+        let mut ws = workspace.lock();
+        let ed = ws.active_mut();
+        if live {
+            ed.live(|p| *p = project);
+        } else {
+            ed.mutate(|p| *p = project);
+        }
+        let snap = build_snapshot(&ws);
+        drop(ws);
+        if live {
+            // 拖动滑杆时只更新增益/EQ 和预览快照，整段混音留到松手后再做。
+            let gains: std::collections::HashMap<Uuid, f32> = snap
+                .project
+                .audio_tracks
+                .iter()
+                .map(|t| (t.id, editroom_core::db_to_linear(t.gain_db) as f32))
+                .collect();
+            playback.audio.set_track_gains(&gains);
+            playback
+                .audio
+                .set_equalizers(&snap.project.equalizer_spans());
+            playback.sync_project_live(&snap.project);
+        } else {
+            playback.sync_project(&snap.project);
+        }
+        snap
+    })
+    .await
 }
 
 #[tauri::command]
-fn project_commit_live(state: State<'_, AppState>) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    ws.active_mut().commit_live();
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.flush_decoders();
-    snap
+async fn project_commit_live(state: State<'_, AppState>) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_blocking(move || {
+        let mut ws = workspace.lock();
+        ws.active_mut().commit_live();
+        let snap = build_snapshot(&ws);
+        drop(ws);
+        playback.flush_decoders();
+        playback.sync_project(&snap.project);
+        snap
+    })
+    .await
 }
 
 #[tauri::command]
@@ -423,8 +527,12 @@ fn project_set_blend_preview(
 }
 
 #[tauri::command]
-fn project_flush_decoders(state: State<'_, AppState>) {
-    state.playback.flush_decoders();
+async fn project_flush_decoders(state: State<'_, AppState>) -> Result<(), String> {
+    let playback = Arc::clone(&state.playback);
+    run_blocking(move || {
+        playback.flush_decoders();
+    })
+    .await
 }
 
 #[tauri::command]
@@ -437,228 +545,247 @@ fn project_set_selection(state: State<'_, AppState>, ids: Vec<String>) {
 }
 
 #[tauri::command]
-fn project_add_at_playhead(
+async fn project_add_at_playhead(
     state: State<'_, AppState>,
     payload: DragPayload,
     playhead: Option<f64>,
-) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    let ed = ws.active_mut();
-    if let Some(t) = playhead {
-        ed.playhead = t.max(0.0);
-    }
-    ed.add_at_playhead(payload);
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_project_edit(workspace, playback, move |ws| {
+        let ed = ws.active_mut();
+        if let Some(t) = playhead {
+            ed.playhead = t.max(0.0);
+        }
+        ed.add_at_playhead(payload);
+    })
+    .await
 }
 
 #[tauri::command]
-fn project_drop_payload(
+async fn project_drop_payload(
     state: State<'_, AppState>,
     payload: DragPayload,
     start: f64,
     track_id: Option<String>,
-) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    let ed = ws.active_mut();
-    let t = start.max(0.0);
-    let requested = track_id.and_then(|s| Uuid::parse_str(&s).ok());
-    let dur = ed.payload_duration(payload);
-    let v_track = requested
-        .filter(|id| ed.project.video_tracks.iter().any(|tr| tr.id == *id))
-        .or_else(|| ed.project.free_track(TrackKind::Video, t, dur))
-        .unwrap_or(TrackToken::NEW_VIDEO);
-    let a_track = requested
-        .filter(|id| ed.project.audio_tracks.iter().any(|tr| tr.id == *id))
-        .or_else(|| ed.project.free_track(TrackKind::Audio, t, dur))
-        .unwrap_or(TrackToken::NEW_AUDIO);
-    let clips = ed.make_clips(payload, t, v_track, a_track);
-    ed.insert(clips);
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_project_edit(workspace, playback, move |ws| {
+        let ed = ws.active_mut();
+        let t = start.max(0.0);
+        let requested = track_id.and_then(|s| Uuid::parse_str(&s).ok());
+        let dur = ed.payload_duration(payload);
+        let v_track = requested
+            .filter(|id| ed.project.video_tracks.iter().any(|tr| tr.id == *id))
+            .or_else(|| ed.project.free_track(TrackKind::Video, t, dur))
+            .unwrap_or(TrackToken::NEW_VIDEO);
+        let a_track = requested
+            .filter(|id| ed.project.audio_tracks.iter().any(|tr| tr.id == *id))
+            .or_else(|| ed.project.free_track(TrackKind::Audio, t, dur))
+            .unwrap_or(TrackToken::NEW_AUDIO);
+        let clips = ed.make_clips(payload, t, v_track, a_track);
+        ed.insert(clips);
+    })
+    .await
 }
 
 #[tauri::command]
-fn project_split_at_playhead(state: State<'_, AppState>, playhead: Option<f64>) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    let ed = ws.active_mut();
-    if let Some(t) = playhead {
-        ed.playhead = t.max(0.0);
-    }
-    ed.split_at_playhead();
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+async fn project_split_at_playhead(
+    state: State<'_, AppState>,
+    playhead: Option<f64>,
+) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_project_edit(workspace, playback, move |ws| {
+        let ed = ws.active_mut();
+        if let Some(t) = playhead {
+            ed.playhead = t.max(0.0);
+        }
+        ed.split_at_playhead();
+    })
+    .await
 }
 
 #[tauri::command]
-fn project_split_clip(state: State<'_, AppState>, clip_id: String, time_sec: f64) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    if let Ok(id) = Uuid::parse_str(&clip_id) {
-        ws.active_mut().split_clip(id, time_sec.max(0.0));
-    }
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+async fn project_split_clip(
+    state: State<'_, AppState>,
+    clip_id: String,
+    time_sec: f64,
+) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_project_edit(workspace, playback, move |ws| {
+        if let Ok(id) = Uuid::parse_str(&clip_id) {
+            ws.active_mut().split_clip(id, time_sec.max(0.0));
+        }
+    })
+    .await
 }
 
 #[tauri::command]
-fn project_delete_selection(state: State<'_, AppState>, ripple: bool) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    ws.active_mut().delete_selection(ripple);
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+async fn project_delete_selection(
+    state: State<'_, AppState>,
+    ripple: bool,
+) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_project_edit(workspace, playback, move |ws| {
+        ws.active_mut().delete_selection(ripple);
+    })
+    .await
 }
 
 #[tauri::command]
-fn project_delete_assets(state: State<'_, AppState>, asset_ids: Vec<String>) -> EditorSnapshot {
-    let ids: std::collections::HashSet<Uuid> = asset_ids
-        .into_iter()
-        .filter_map(|s| Uuid::parse_str(&s).ok())
-        .collect();
-    let mut ws = state.workspace.lock();
-    if !ids.is_empty() {
-        ws.active_mut().mutate(|p| {
-            p.assets.retain(|a| !ids.contains(&a.id));
-            p.clips
-                .retain(|c| c.asset_id.map_or(true, |aid| !ids.contains(&aid)));
-        });
-    }
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+async fn project_delete_assets(
+    state: State<'_, AppState>,
+    asset_ids: Vec<String>,
+) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_project_edit(workspace, playback, move |ws| {
+        let ids: std::collections::HashSet<Uuid> = asset_ids
+            .into_iter()
+            .filter_map(|s| Uuid::parse_str(&s).ok())
+            .collect();
+        if !ids.is_empty() {
+            ws.active_mut().mutate(|p| {
+                p.assets.retain(|a| !ids.contains(&a.id));
+                p.clips
+                    .retain(|c| c.asset_id.map_or(true, |aid| !ids.contains(&aid)));
+            });
+        }
+    })
+    .await
 }
 
 #[tauri::command]
-fn project_ripple_trim(
+async fn project_ripple_trim(
     state: State<'_, AppState>,
     head: bool,
     playhead: Option<f64>,
-) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    let ed = ws.active_mut();
-    if let Some(t) = playhead {
-        ed.playhead = t.max(0.0);
-    }
-    ed.ripple_trim(head);
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_project_edit(workspace, playback, move |ws| {
+        let ed = ws.active_mut();
+        if let Some(t) = playhead {
+            ed.playhead = t.max(0.0);
+        }
+        ed.ripple_trim(head);
+    })
+    .await
 }
 
 #[tauri::command]
-fn project_detach_audio(state: State<'_, AppState>) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    ws.active_mut().detach_audio();
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+async fn project_detach_audio(state: State<'_, AppState>) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_project_edit(workspace, playback, move |ws| {
+        ws.active_mut().detach_audio();
+    })
+    .await
 }
 
 #[tauri::command]
-fn project_duplicate_selection(state: State<'_, AppState>) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    let ed = ws.active_mut();
-    if let Some(cb) = ed.copy_selection() {
-        let end = cb
-            .clips
-            .iter()
-            .map(|c| c.start + c.duration)
-            .fold(0.0_f64, f64::max);
-        let at = ed
-            .project
-            .clips
-            .iter()
-            .filter(|c| ed.selection.contains(&c.id))
-            .map(|c| c.end())
-            .fold(ed.playhead, f64::max);
-        let placed = ed.placed(&cb.clips, if end > 0.0 { at } else { ed.playhead });
-        ed.insert(placed);
-    }
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+async fn project_duplicate_selection(state: State<'_, AppState>) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_project_edit(workspace, playback, move |ws| {
+        let ed = ws.active_mut();
+        if let Some(cb) = ed.copy_selection() {
+            let end = cb
+                .clips
+                .iter()
+                .map(|c| c.start + c.duration)
+                .fold(0.0_f64, f64::max);
+            let at = ed
+                .project
+                .clips
+                .iter()
+                .filter(|c| ed.selection.contains(&c.id))
+                .map(|c| c.end())
+                .fold(ed.playhead, f64::max);
+            let placed = ed.placed(&cb.clips, if end > 0.0 { at } else { ed.playhead });
+            ed.insert(placed);
+        }
+    })
+    .await
 }
 
 #[tauri::command]
-fn project_add_dissolve(state: State<'_, AppState>, playhead: Option<f64>) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    let ed = ws.active_mut();
-    let t = playhead.unwrap_or(ed.playhead);
-    let sel = ed.selection.clone();
-    ed.mutate(|p| {
-        let eps = 2.0 / p.fps.max(1.0);
-        let mut target_pair: Option<(Uuid, Uuid)> = None;
-        for a in &p.clips {
-            if a.kind == editroom_core::ClipKind::Audio {
-                continue;
-            }
-            if (a.end() - t).abs() <= 0.35 || sel.contains(&a.id) {
-                if let Some(b) = p.clips.iter().find(|b| {
-                    b.id != a.id
-                        && b.track_id == a.track_id
-                        && (b.start - a.end()).abs() <= eps
-                }) {
-                    target_pair = Some((a.id, b.id));
-                    break;
+async fn project_add_dissolve(
+    state: State<'_, AppState>,
+    playhead: Option<f64>,
+) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_project_edit(workspace, playback, move |ws| {
+        let ed = ws.active_mut();
+        let t = playhead.unwrap_or(ed.playhead);
+        let sel = ed.selection.clone();
+        ed.mutate(|p| {
+            let eps = 2.0 / p.fps.max(1.0);
+            let mut target_pair: Option<(Uuid, Uuid)> = None;
+            for a in &p.clips {
+                if a.kind == editroom_core::ClipKind::Audio {
+                    continue;
+                }
+                if (a.end() - t).abs() <= 0.35 || sel.contains(&a.id) {
+                    if let Some(b) = p.clips.iter().find(|b| {
+                        b.id != a.id
+                            && b.track_id == a.track_id
+                            && (b.start - a.end()).abs() <= eps
+                    }) {
+                        target_pair = Some((a.id, b.id));
+                        break;
+                    }
                 }
             }
-        }
-        if let Some((_a_id, b_id)) = target_pair {
-            let dur = 0.5_f64;
-            if let Some(b) = p.clips.iter_mut().find(|c| c.id == b_id) {
-                b.transition_in = Some(editroom_core::Transition {
-                    kind: editroom_core::TransitionKind::Dissolve,
-                    duration: dur,
-                });
+            if let Some((_a_id, b_id)) = target_pair {
+                let dur = 0.5_f64;
+                if let Some(b) = p.clips.iter_mut().find(|c| c.id == b_id) {
+                    b.transition_in = Some(editroom_core::Transition {
+                        kind: editroom_core::TransitionKind::Dissolve,
+                        duration: dur,
+                    });
+                }
             }
-        }
-    });
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+        });
+    })
+    .await
 }
 
 #[tauri::command]
-fn project_freeze_frame(
+async fn project_freeze_frame(
     state: State<'_, AppState>,
     hold: Option<f64>,
     playhead: Option<f64>,
-) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    let ed = ws.active_mut();
-    if let Some(t) = playhead {
-        ed.playhead = t.max(0.0);
-    }
-    ed.freeze_frame(hold.unwrap_or(2.0));
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_project_edit(workspace, playback, move |ws| {
+        let ed = ws.active_mut();
+        if let Some(t) = playhead {
+            ed.playhead = t.max(0.0);
+        }
+        ed.freeze_frame(hold.unwrap_or(2.0));
+    })
+    .await
 }
 
 #[tauri::command]
-fn project_reverse_selection(state: State<'_, AppState>, as_group: Option<bool>) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    ws.active_mut()
-        .reverse_selection_grouped(as_group.unwrap_or(false));
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+async fn project_reverse_selection(
+    state: State<'_, AppState>,
+    as_group: Option<bool>,
+) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_project_edit(workspace, playback, move |ws| {
+        ws.active_mut()
+            .reverse_selection_grouped(as_group.unwrap_or(false));
+    })
+    .await
 }
 
 #[derive(Serialize)]
@@ -698,18 +825,18 @@ fn project_copy_properties(state: State<'_, AppState>) -> InspectorClipboardStat
 }
 
 #[tauri::command]
-fn project_paste_properties(state: State<'_, AppState>) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    if let Some(copy) = ws.inspector_copy.clone() {
-        let ed = ws.active_mut();
-        if !ed.paste_properties(&copy) {
-            ed.paste_section(&copy, true);
+async fn project_paste_properties(state: State<'_, AppState>) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_project_edit(workspace, playback, move |ws| {
+        if let Some(copy) = ws.inspector_copy.clone() {
+            let ed = ws.active_mut();
+            if !ed.paste_properties(&copy) {
+                ed.paste_section(&copy, true);
+            }
         }
-    }
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+    })
+    .await
 }
 
 #[tauri::command]
@@ -734,15 +861,15 @@ fn project_copy_section(
 }
 
 #[tauri::command]
-fn project_paste_section(state: State<'_, AppState>) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    if let Some(copy) = ws.inspector_copy.clone() {
-        ws.active_mut().paste_section(&copy, true);
-    }
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+async fn project_paste_section(state: State<'_, AppState>) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_project_edit(workspace, playback, move |ws| {
+        if let Some(copy) = ws.inspector_copy.clone() {
+            ws.active_mut().paste_section(&copy, true);
+        }
+    })
+    .await
 }
 
 #[tauri::command]
@@ -761,75 +888,81 @@ fn project_copy_grade(state: State<'_, AppState>) -> InspectorClipboardStatus {
 }
 
 #[tauri::command]
-fn project_reset_all_effects(state: State<'_, AppState>) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    ws.active_mut().reset_all_effects();
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+async fn project_reset_all_effects(state: State<'_, AppState>) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_project_edit(workspace, playback, move |ws| {
+        ws.active_mut().reset_all_effects();
+    })
+    .await
 }
 
 #[tauri::command]
-fn project_remove_all_effects(state: State<'_, AppState>) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    ws.active_mut().remove_all_effects();
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+async fn project_remove_all_effects(state: State<'_, AppState>) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_project_edit(workspace, playback, move |ws| {
+        ws.active_mut().remove_all_effects();
+    })
+    .await
 }
 
 #[tauri::command]
-fn project_close_all_gaps(state: State<'_, AppState>) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    ws.active_mut().close_all_gaps(None);
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+async fn project_close_all_gaps(state: State<'_, AppState>) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_project_edit(workspace, playback, move |ws| {
+        ws.active_mut().close_all_gaps(None);
+    })
+    .await
 }
 
 #[tauri::command]
-fn project_add_track(state: State<'_, AppState>, kind: String) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    ws.active_mut().mutate(|p| {
-        if kind == "audio" {
-            p.audio_tracks.push(Track::new(TrackKind::Audio));
-        } else {
-            p.video_tracks.push(Track::new(TrackKind::Video));
-        }
-    });
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
-}
-
-#[tauri::command]
-fn project_delete_track(state: State<'_, AppState>, track_id: String) -> EditorSnapshot {
-    let mut ws = state.workspace.lock();
-    if let Ok(id) = Uuid::parse_str(&track_id) {
+async fn project_add_track(
+    state: State<'_, AppState>,
+    kind: String,
+) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_project_edit(workspace, playback, move |ws| {
         ws.active_mut().mutate(|p| {
-            if p.video_tracks.len() > 1 {
-                if let Some(pos) = p.video_tracks.iter().position(|t| t.id == id) {
-                    p.video_tracks.remove(pos);
-                    p.clips.retain(|c| c.track_id != id);
-                    return;
-                }
-            }
-            if p.audio_tracks.len() > 1 {
-                if let Some(pos) = p.audio_tracks.iter().position(|t| t.id == id) {
-                    p.audio_tracks.remove(pos);
-                    p.clips.retain(|c| c.track_id != id);
-                }
+            if kind == "audio" {
+                p.audio_tracks.push(Track::new(TrackKind::Audio));
+            } else {
+                p.video_tracks.push(Track::new(TrackKind::Video));
             }
         });
-    }
-    let snap = build_snapshot(&ws);
-    drop(ws);
-    state.playback.sync_project(&snap.project);
-    snap
+    })
+    .await
+}
+
+#[tauri::command]
+async fn project_delete_track(
+    state: State<'_, AppState>,
+    track_id: String,
+) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_project_edit(workspace, playback, move |ws| {
+        if let Ok(id) = Uuid::parse_str(&track_id) {
+            ws.active_mut().mutate(|p| {
+                if p.video_tracks.len() > 1 {
+                    if let Some(pos) = p.video_tracks.iter().position(|t| t.id == id) {
+                        p.video_tracks.remove(pos);
+                        p.clips.retain(|c| c.track_id != id);
+                        return;
+                    }
+                }
+                if p.audio_tracks.len() > 1 {
+                    if let Some(pos) = p.audio_tracks.iter().position(|t| t.id == id) {
+                        p.audio_tracks.remove(pos);
+                        p.clips.retain(|c| c.track_id != id);
+                    }
+                }
+            });
+        }
+    })
+    .await
 }
 
 #[tauri::command]
@@ -885,27 +1018,32 @@ struct PlaybackStatus {
 }
 
 #[tauri::command]
-fn project_playback_control(
+async fn project_playback_control(
     state: State<'_, AppState>,
     playing: Option<bool>,
     time_sec: Option<f64>,
     audible_scrub: Option<bool>,
-) -> PlaybackStatus {
-    if let Some(t) = time_sec {
-        if audible_scrub.unwrap_or(false) && !playing.unwrap_or(false) {
-            state.playback.scrub(t.max(0.0), true);
-        } else {
-            state.playback.seek(t.max(0.0));
+) -> Result<PlaybackStatus, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_blocking(move || {
+        if let Some(t) = time_sec {
+            if audible_scrub.unwrap_or(false) && !playing.unwrap_or(false) {
+                playback.scrub(t.max(0.0), true);
+            } else {
+                playback.seek(t.max(0.0));
+            }
+            workspace.lock().active_mut().playhead = t.max(0.0);
         }
-        state.workspace.lock().active_mut().playhead = t.max(0.0);
-    }
-    if let Some(p) = playing {
-        state.playback.set_playing(p);
-    }
-    PlaybackStatus {
-        playing: state.playback.is_playing(),
-        time_sec: state.playback.position_sec(),
-    }
+        if let Some(p) = playing {
+            playback.set_playing(p);
+        }
+        PlaybackStatus {
+            playing: playback.is_playing(),
+            time_sec: playback.position_sec(),
+        }
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1223,18 +1361,22 @@ fn magic_clear_note(state: State<'_, AppState>) -> MagicStatus {
 }
 
 #[tauri::command]
-fn ai_enhance_voice(state: State<'_, AppState>, asset_id: String) -> Result<bool, String> {
-    let id = Uuid::parse_str(&asset_id).map_err(|_| "invalid asset_id".to_string())?;
-    let path = {
-        let ws = state.workspace.lock();
-        ws.active()
-            .project
-            .asset(Some(id))
-            .map(|a| PathBuf::from(a.effective_path()))
-            .ok_or_else(|| "asset not found".to_string())?
-    };
-    let stems = ensure_voice_stems(&path)?;
-    Ok(stems.is_ready())
+async fn ai_enhance_voice(state: State<'_, AppState>, asset_id: String) -> Result<bool, String> {
+    let workspace = Arc::clone(&state.workspace);
+    run_blocking(move || {
+        let id = Uuid::parse_str(&asset_id).map_err(|_| "invalid asset_id".to_string())?;
+        let path = {
+            let ws = workspace.lock();
+            ws.active()
+                .project
+                .asset(Some(id))
+                .map(|a| PathBuf::from(a.effective_path()))
+                .ok_or_else(|| "asset not found".to_string())?
+        };
+        let stems = ensure_voice_stems(&path)?;
+        Ok(stems.is_ready())
+    })
+    .await?
 }
 
 // MARK: - Updates, Licenses & Packaging Helpers (P7)
@@ -1291,38 +1433,20 @@ fn open_external_url(url: String) -> Result<(), String> {
     updater::open_external_url(&url)
 }
 
-#[tauri::command]
-fn import_sample_media(state: State<'_, AppState>) -> Result<EditorSnapshot, String> {
-    let media_dir = find_tests_dir().join("media");
-    let sample_names = [
-        "sdr_h264_1080p30.mov",
-        "hlg_hevc10_1080p30.mov",
-        "portrait_rot90_1080x1920.mov",
-        "photo_4032x3024.jpg",
-        "tone_220hz_-6db.wav",
-        "pinknoise.m4a",
-    ];
-    let mut paths = Vec::new();
-    for name in sample_names {
-        let p = media_dir.join(name);
-        if p.exists() {
-            paths.push(p.to_string_lossy().into_owned());
-        }
-    }
+fn import_media_files_inner(
+    workspace: &Mutex<WorkspaceState>,
+    playback: &ProjectPlayback,
+    paths: Vec<String>,
+) -> Result<Vec<MediaAsset>, String> {
+    let paths: Vec<String> = paths
+        .into_iter()
+        .filter(|p| editroom_media::is_supported_media_path(p))
+        .collect();
     if paths.is_empty() {
-        return Err(format!("No sample media found in {}", media_dir.display()));
+        return Err("No supported media files".into());
     }
-    let _ = import_media_files(state.clone(), paths)?;
-    let ws = state.workspace.lock();
-    Ok(build_snapshot(&ws))
-}
-
-// MARK: - MediaStore, Meters & Project Playback Commands (P3)
-
-#[tauri::command]
-fn import_media_files(state: State<'_, AppState>, paths: Vec<String>) -> Result<Vec<MediaAsset>, String> {
     let existing_by_path: std::collections::HashMap<String, Uuid> = {
-        let ws = state.workspace.lock();
+        let ws = workspace.lock();
         ws.active()
             .project
             .assets
@@ -1333,10 +1457,10 @@ fn import_media_files(state: State<'_, AppState>, paths: Vec<String>) -> Result<
     let mut imported = Vec::with_capacity(paths.len());
     for p in paths {
         let existing_id = existing_by_path.get(&p).copied();
-        let asset = state.playback.import_file(Path::new(&p), existing_id)?;
+        let asset = playback.import_file(Path::new(&p), existing_id)?;
         imported.push(asset);
     }
-    let mut ws = state.workspace.lock();
+    let mut ws = workspace.lock();
     let ed = ws.active_mut();
     for a in &imported {
         if let Some(slot) = ed.project.assets.iter_mut().find(|x| x.id == a.id || x.path == a.path) {
@@ -1348,69 +1472,133 @@ fn import_media_files(state: State<'_, AppState>, paths: Vec<String>) -> Result<
     }
     let snap = ed.project.clone();
     drop(ws);
-    state.playback.sync_project(&snap);
+    playback.sync_project(&snap);
     Ok(imported)
 }
 
 #[tauri::command]
-fn media_thumbnail(state: State<'_, AppState>, asset_id: String) -> Response {
-    if let Ok(id) = Uuid::parse_str(&asset_id) {
-        if let Some(rt) = state.playback.media.get(id) {
-            if let Some(png) = rt.thumbnail_png {
-                return Response::new((*png).clone());
+async fn import_sample_media(state: State<'_, AppState>) -> Result<EditorSnapshot, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_blocking(move || {
+        let media_dir = find_tests_dir().join("media");
+        let sample_names = [
+            "sdr_h264_1080p30.mov",
+            "hlg_hevc10_1080p30.mov",
+            "portrait_rot90_1080x1920.mov",
+            "photo_4032x3024.jpg",
+            "tone_220hz_-6db.wav",
+            "pinknoise.m4a",
+        ];
+        let mut paths = Vec::new();
+        for name in sample_names {
+            let p = media_dir.join(name);
+            if p.exists() {
+                paths.push(p.to_string_lossy().into_owned());
             }
         }
-    }
-    Response::new(Vec::new())
+        if paths.is_empty() {
+            return Err(format!("No sample media found in {}", media_dir.display()));
+        }
+        import_media_files_inner(&workspace, &playback, paths)?;
+        let ws = workspace.lock();
+        Ok(build_snapshot(&ws))
+    })
+    .await?
+}
+
+// MARK: - MediaStore, Meters & Project Playback Commands (P3)
+
+#[tauri::command]
+async fn import_media_files(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<Vec<MediaAsset>, String> {
+    let workspace = Arc::clone(&state.workspace);
+    let playback = Arc::clone(&state.playback);
+    run_blocking(move || import_media_files_inner(&workspace, &playback, paths)).await?
 }
 
 #[tauri::command]
-fn media_waveform(state: State<'_, AppState>, asset_id: String, reversed: bool) -> Option<Waveform> {
-    let id = Uuid::parse_str(&asset_id).ok()?;
-    state
-        .playback
-        .media
-        .waveform(id, reversed)
-        .map(|w| (*w).clone())
-}
-
-#[tauri::command]
-fn media_scrub_strip_frame(state: State<'_, AppState>, asset_id: String, fraction: f64) -> Response {
-    if let Ok(id) = Uuid::parse_str(&asset_id) {
-        if let Some(rt) = state.playback.media.get(id) {
-            if let Some(strip) = rt.scrub_strip {
-                if let Some(frame) = strip.frame_at_fraction(fraction) {
-                    return Response::new(frame.png_bytes.clone());
+async fn media_thumbnail(state: State<'_, AppState>, asset_id: String) -> Result<Response, String> {
+    let playback = Arc::clone(&state.playback);
+    run_blocking(move || {
+        if let Ok(id) = Uuid::parse_str(&asset_id) {
+            if let Some(rt) = playback.media.get(id) {
+                if let Some(png) = rt.thumbnail_png {
+                    return Response::new((*png).clone());
                 }
             }
         }
-    }
-    Response::new(Vec::new())
+        Response::new(Vec::new())
+    })
+    .await
 }
 
 #[tauri::command]
-fn audio_meters(state: State<'_, AppState>) -> MeterSnapshot {
-    state.playback.update_and_read_meters()
+async fn media_waveform(
+    state: State<'_, AppState>,
+    asset_id: String,
+    reversed: bool,
+) -> Result<Option<Waveform>, String> {
+    let playback = Arc::clone(&state.playback);
+    run_blocking(move || {
+        let id = Uuid::parse_str(&asset_id).ok()?;
+        playback
+            .media
+            .waveform(id, reversed)
+            .map(|w| (*w).clone())
+    })
+    .await
 }
 
 #[tauri::command]
-fn project_render_frame(
+async fn media_scrub_strip_frame(
+    state: State<'_, AppState>,
+    asset_id: String,
+    fraction: f64,
+) -> Result<Response, String> {
+    let playback = Arc::clone(&state.playback);
+    run_blocking(move || {
+        if let Ok(id) = Uuid::parse_str(&asset_id) {
+            if let Some(rt) = playback.media.get(id) {
+                if let Some(strip) = rt.scrub_strip {
+                    if let Some(frame) = strip.frame_at_fraction(fraction) {
+                        return Response::new(frame.png_bytes.clone());
+                    }
+                }
+            }
+        }
+        Response::new(Vec::new())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn audio_meters(state: State<'_, AppState>) -> Result<MeterSnapshot, String> {
+    let playback = Arc::clone(&state.playback);
+    run_blocking(move || playback.update_and_read_meters()).await
+}
+
+#[tauri::command]
+async fn project_render_frame(
     state: State<'_, AppState>,
     time_sec: f64,
     width: u32,
     height: u32,
     scrubbing: bool,
-) -> Response {
-    if scrubbing {
-        state.playback.scrub(time_sec, true);
-    }
-    match state
-        .playback
-        .render_project_frame(time_sec, width, height, scrubbing)
-    {
-        Ok(bytes) => Response::new(bytes),
-        Err(_) => Response::new(Vec::new()),
-    }
+) -> Result<Response, String> {
+    let playback = Arc::clone(&state.playback);
+    run_blocking(move || {
+        if scrubbing {
+            playback.scrub(time_sec, true);
+        }
+        match playback.render_project_frame(time_sec, width, height, scrubbing) {
+            Ok(bytes) => Response::new(bytes),
+            Err(_) => Response::new(Vec::new()),
+        }
+    })
+    .await
 }
 
 #[derive(Serialize)]
@@ -1671,23 +1859,31 @@ fn main() {
         .setup(move |app| {
             // Open any `.room` / `.cutplay` files passed on initial CLI launch (e.g. Explorer double-click).
             if !initial_project_paths.is_empty() {
-                let state = app.state::<AppState>();
-                let mut opened_any = false;
-                for p in &initial_project_paths {
-                    if p.exists() {
-                        let mut ws = state.workspace.lock();
-                        if ws.open_project(p).is_ok() {
-                            let proj = ws.active().project.clone();
-                            drop(ws);
-                            ensure_project_assets_loaded(&state.playback, &proj);
-                            state.playback.sync_project(&proj);
-                            opened_any = true;
+                let ws_ref = Arc::clone(&workspace_arc);
+                let pb_ref = Arc::clone(&playback_arc);
+                let rev_ref = Arc::clone(&project_rev_arc);
+                let paths = initial_project_paths.clone();
+                std::thread::Builder::new()
+                    .name("editmw-open-cli".into())
+                    .spawn(move || {
+                        let mut opened_any = false;
+                        for p in &paths {
+                            if p.exists() {
+                                let mut ws = ws_ref.lock();
+                                if ws.open_project(p).is_ok() {
+                                    let proj = ws.active().project.clone();
+                                    drop(ws);
+                                    ensure_project_assets_loaded(&pb_ref, &proj);
+                                    pb_ref.sync_project(&proj);
+                                    opened_any = true;
+                                }
+                            }
                         }
-                    }
-                }
-                if opened_any {
-                    state.project_rev.fetch_add(1, Ordering::SeqCst);
-                }
+                        if opened_any {
+                            rev_ref.fetch_add(1, Ordering::SeqCst);
+                        }
+                    })
+                    .ok();
             }
 
             // Listen for future secondary launches (double-clicking another `.room` while EditMW is open).

@@ -266,6 +266,98 @@ impl Project {
         None
     }
 
+    /// Moves any overlapping clips on unlocked tracks to the first free unlocked track of the
+    /// same kind (creating a new track if none is free), without trimming or deleting any clip.
+    ///
+    /// Clips in `prefer_moving` (e.g. just dragged or trimmed onto an existing clip) are moved
+    /// before stationary clips. Returns the number of clips reassigned to another track.
+    pub fn separate_track_overlaps(&mut self, prefer_moving: &HashSet<Uuid>) -> usize {
+        let eps = 1e-6;
+        let mut moved = 0usize;
+
+        for kind in [TrackKind::Video, TrackKind::Audio] {
+            let locked_ids: HashSet<Uuid> = self
+                .tracks(kind)
+                .iter()
+                .filter(|t| t.locked)
+                .map(|t| t.id)
+                .collect();
+            let track_ids: Vec<Uuid> = self.tracks(kind).iter().map(|t| t.id).collect();
+
+            let mut to_move: Vec<(usize, f64, f64)> = Vec::new();
+            for tid in track_ids {
+                if locked_ids.contains(&tid) {
+                    continue;
+                }
+                let mut indices: Vec<usize> = self
+                    .clips
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.track_id == tid)
+                    .map(|(i, _)| i)
+                    .collect();
+                if indices.len() < 2 {
+                    continue;
+                }
+                // Stationary clips keep their track first; among equals, earlier clip wins.
+                indices.sort_by(|&ia, &ib| {
+                    let a = &self.clips[ia];
+                    let b = &self.clips[ib];
+                    let am = prefer_moving.contains(&a.id);
+                    let bm = prefer_moving.contains(&b.id);
+                    am.cmp(&bm)
+                        .then_with(|| a.start.total_cmp(&b.start))
+                        .then_with(|| a.id.cmp(&b.id))
+                });
+                let mut kept: Vec<(f64, f64)> = Vec::with_capacity(indices.len());
+                for idx in indices {
+                    let s = self.clips[idx].start;
+                    let e = self.clips[idx].end();
+                    let overlaps = kept.iter().any(|&(ks, ke)| s < ke - eps && e > ks + eps);
+                    if overlaps {
+                        to_move.push((idx, s, e));
+                    } else {
+                        kept.push((s, e));
+                    }
+                }
+            }
+
+            if to_move.is_empty() {
+                continue;
+            }
+            // Place colliding clips in deterministic timeline order.
+            to_move.sort_by(|a, b| {
+                a.1.total_cmp(&b.1)
+                    .then_with(|| self.clips[a.0].id.cmp(&self.clips[b.0].id))
+            });
+            for (idx, s, e) in to_move {
+                let dur = (e - s).max(0.0);
+                let orig_track = self.clips[idx].track_id;
+                let dest = self
+                    .tracks(kind)
+                    .iter()
+                    .find(|t| {
+                        t.id != orig_track
+                            && !t.locked
+                            && !self.clips.iter().enumerate().any(|(ci, c)| {
+                                ci != idx
+                                    && c.track_id == t.id
+                                    && c.start < s + dur - eps
+                                    && c.end() > s + eps
+                            })
+                    })
+                    .map(|t| t.id)
+                    .unwrap_or_else(|| self.add_track(kind));
+                if self.clips[idx].track_id != dest {
+                    self.clips[idx].track_id = dest;
+                    moved += 1;
+                }
+            }
+        }
+
+        moved
+    }
+
     /// Earliest spot at or after `time` on an unlocked video track that fits `duration`.
     pub fn first_free_video_spot(&self, time: f64, duration: f64) -> Option<(Uuid, f64)> {
         let mut best: Option<(Uuid, f64)> = None;

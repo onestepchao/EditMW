@@ -43,21 +43,9 @@ impl ScrubStrip {
         let (sw, sh) = fit_even(info.width, info.height, STRIP_MAX_SIDE);
         let mut frames = Vec::with_capacity(n);
 
-        // Single sequential pass: collect evenly spaced frames across duration
-        let mut decoded_all = Vec::new();
-        while let Some(f) = dec.next_frame_scaled(sw, sh)? {
-            PlaybackGate::wait_until_idle();
-            decoded_all.push(f);
-        }
-        if decoded_all.is_empty() {
-            return Err("no video frames for scrub strip".into());
-        }
-
-        for i in 0..n {
-            let frac = i as f64 / (n.saturating_sub(1).max(1)) as f64;
-            let idx = ((frac * (decoded_all.len() - 1) as f64).round() as usize)
-                .min(decoded_all.len() - 1);
-            let f = &decoded_all[idx];
+        // Stream in a single sequential pass, sampling evenly by timestamp so memory stays bounded
+        // to at most `n` small thumbnails (never buffering the entire video in RAM).
+        let encode_strip_frame = |f: &crate::decoder::YuvFrame| -> Result<StripFrame, String> {
             let mut rgba = if f.kind == crate::decoder::PixelKind::Rgba {
                 // Transparent clips hover-scrub on black, not white (upstream 8addb8b).
                 let mut out = f.data.as_ref().clone();
@@ -82,11 +70,63 @@ impl ScrubStrip {
             color.apply_to_rgba8_in_place(&mut rgba, CameraAdjust::default());
             let (rw, rh, rot_rgba) = rotate_rgba8(f.width, f.height, &rgba, rotation_deg);
             let png_bytes = encode_rgba_png(rw, rh, &rot_rgba)?;
-            frames.push(StripFrame {
+            Ok(StripFrame {
                 width: rw,
                 height: rh,
                 png_bytes,
-            });
+            })
+        };
+
+        let known_dur = info.duration_sec;
+        if known_dur > 0.0 {
+            let step = known_dur / n.max(1) as f64;
+            let mut next_sec = 0.0;
+            while let Some(f) = dec.next_frame_scaled(sw, sh)? {
+                PlaybackGate::wait_until_idle();
+                if frames.is_empty() || f.pts_sec + 0.001 >= next_sec {
+                    frames.push(encode_strip_frame(&f)?);
+                    next_sec = frames.len() as f64 * step;
+                    if frames.len() >= n {
+                        break;
+                    }
+                }
+            }
+        } else {
+            // Unknown duration fallback: keep at most 2×n evenly thinned frames in memory.
+            let mut kept = Vec::with_capacity(n * 2);
+            let mut stride = 1usize;
+            let mut seen = 0usize;
+            while let Some(f) = dec.next_frame_scaled(sw, sh)? {
+                PlaybackGate::wait_until_idle();
+                if seen % stride == 0 {
+                    kept.push(f);
+                    if kept.len() >= n * 2 {
+                        let mut thinned = Vec::with_capacity(n);
+                        for (i, item) in kept.into_iter().enumerate() {
+                            if i % 2 == 0 {
+                                thinned.push(item);
+                            }
+                        }
+                        kept = thinned;
+                        stride *= 2;
+                    }
+                }
+                seen += 1;
+            }
+            if kept.is_empty() {
+                return Err("no video frames for scrub strip".into());
+            }
+            let out_n = n.min(kept.len());
+            for i in 0..out_n {
+                let frac = i as f64 / (out_n.saturating_sub(1).max(1)) as f64;
+                let idx = ((frac * (kept.len() - 1) as f64).round() as usize)
+                    .min(kept.len() - 1);
+                frames.push(encode_strip_frame(&kept[idx])?);
+            }
+        }
+
+        if frames.is_empty() {
+            return Err("no video frames for scrub strip".into());
         }
 
         Ok(Self { frames })

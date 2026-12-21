@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   Builds EditMW release artifacts:
     1) Portable Windows x64 folder + .zip (zero install, runs anywhere)

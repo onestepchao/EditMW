@@ -17,9 +17,15 @@ pub use scrub::{ScrubCache, SCRUB_MAX_SIDE, SCRUB_RATE};
 pub use scrub_strips::{ScrubStrip, StripFrame, STRIP_MAX_SIDE};
 pub use source_color::{CameraAdjust, SourceColor};
 pub use store::{
-    encode_png_rgba, grab_rgba_frame, grab_thumbnail_png, probe_media, MediaRuntime, MediaStore,
-    ProbedMedia,
+    encode_png_rgba, ensure_supported_media_path, grab_rgba_frame, grab_thumbnail_png,
+    is_supported_media_path, probe_media, MediaRuntime, MediaStore, ProbedMedia,
 };
+
+/// 与导入对话框一致的媒体扩展名；JSON / `.room` 等非媒体文件不得交给 FFmpeg。
+pub const SUPPORTED_MEDIA_EXTENSIONS: &[&str] = &[
+    "mp4", "mov", "mkv", "webm", "mxf", "avi", "wav", "m4a", "mp3", "aac", "flac", "jpg", "jpeg",
+    "png", "webp",
+];
 pub use waveform::{
     duck_gain, envelope_db, peak_db, track_activity, Waveform, DEFAULT_PEAKS_PER_SECOND,
 };
