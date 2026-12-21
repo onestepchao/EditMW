@@ -23,9 +23,13 @@
 ---
 
 > [!IMPORTANT]
-> **Attribution & Early Port Notice**  
+> **Attribution & Upstream Baseline**  
 > **EditMW** is an independent, community-maintained **initial Windows native port (`v0.1.0`)** inspired by and modeled after the open-source macOS video editor **[Editroom](https://github.com/robbietilton/Editroom)** (MIT License, Copyright © 2026 Wonder Assembly LLC).  
-> EditMW is **not affiliated with, sponsored by, or endorsed by** Wonder Assembly LLC or the original Editroom authors. Project files (`.room` / `.cutplay`) are designed for bidirectional compatibility with upstream Editroom (currently synced through **`v1.3.12` / commit `57d7453`**).
+> EditMW is **not affiliated with, sponsored by, or endorsed by** Wonder Assembly LLC or the original Editroom authors.
+>
+> - **Built From Upstream**: [Editroom `v1.3.12`](https://github.com/robbietilton/Editroom/releases/tag/v1.3.12) + 7 commits on `main` — commit [`57d7453`](https://github.com/robbietilton/Editroom/commit/57d74532d8021ad9e33625a2b871875117e76988) (`v1.3.12-7-g57d7453`, 2026-12-20)
+> - **Project Compatibility**: Bidirectional `.room` / `.cutplay` JSON compatibility with upstream Editroom `v1.3.12`
+> - **Windows Stack**: Tauri 2 · Rust (`wgpu` 24 DX12 / `cpal` 0.15) · FFmpeg `9.1` (LGPL shared) · React 19 + TypeScript
 
 ---
 

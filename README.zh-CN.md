@@ -23,9 +23,13 @@
 ---
 
 > [!IMPORTANT]
-> **开源署名与初版说明**  
+> **开源署名与构建基线**  
 > **EditMW** 是基于开源 macOS 视频剪辑软件 **[Editroom](https://github.com/robbietilton/Editroom)**（MIT License, Copyright © 2026 Wonder Assembly LLC）制作的 **Windows 原生初版移植（`v0.1.0`）**。  
-> 本项目为独立社区移植版本，**与上游 Editroom 作者及 Wonder Assembly LLC 无官方从属、赞助或背书关系**；工程文件（`.room` / `.cutplay`）设计为与上游 macOS Editroom（当前已同步对齐至 **`v1.3.12` / commit `57d7453`**）双向兼容。
+> 本项目为独立社区移植版本，**与上游 Editroom 作者及 Wonder Assembly LLC 无官方从属、赞助或背书关系**。
+>
+> - **基于上游版本构建**：[Editroom `v1.3.12`](https://github.com/robbietilton/Editroom/releases/tag/v1.3.12) 及之后 `main` 分支 7 个提交 — commit [`57d7453`](https://github.com/robbietilton/Editroom/commit/57d74532d8021ad9e33625a2b871875117e76988)（`v1.3.12-7-g57d7453`，2026-12-20）
+> - **工程文件兼容**：`.room` / `.cutplay` 工程格式与上游 Editroom `v1.3.12` 保持双向兼容
+> - **Windows 构建栈**：Tauri 2 · Rust（`wgpu` 24 DX12 / `cpal` 0.15）· FFmpeg `9.1`（LGPL 动态库）· React 19 + TypeScript
 
 ---
 
