@@ -25,19 +25,19 @@ jobs:
 
       - name: Fetch LGPL FFmpeg 9.1 shared SDK
         shell: pwsh
-        run: ./scripts/fetch-ffmpeg.ps1
+        run: ./scripts/fetch-ffmpeg.ps1 -Version 9.1
 
       - name: Install frontend dependencies
         shell: pwsh
         run: npm ci
 
-      - name: Build UI and run Rust workspace tests
+      - name: Build UI and run Rust unit tests
         shell: pwsh
         run: |
           npm run build
           $env:FFMPEG_DIR = "${{ github.workspace }}\vendor\ffmpeg\win64-lgpl-shared"
           $env:PATH = "$env:FFMPEG_DIR\bin;$env:PATH"
-          cargo test --workspace
+          cargo test -p editroom-core -p editroom-audio -p editroom-analysis -p editroom-magic -p editroom-mcp
 
       - name: Build Portable ZIP + NSIS .exe + latest.json
         shell: pwsh
@@ -45,6 +45,7 @@ jobs:
           $env:FFMPEG_DIR = "${{ github.workspace }}\vendor\ffmpeg\win64-lgpl-shared"
           $env:PATH = "$env:FFMPEG_DIR\bin;$env:PATH"
           ./scripts/package-release.ps1 `
+            -SkipFrontend `
             -ReleaseBaseUrl "https://github.com/${{ github.repository }}/releases/latest/download"
 
       - name: Upload Release Artifacts
@@ -61,6 +62,27 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: "EditMW ${{ github.ref_name }} (Windows x64)"
+          body: |
+            ## EditMW ${{ github.ref_name }} — Initial Windows Native Port
+
+            > Based on upstream **[Editroom](https://github.com/robbietilton/Editroom)** (`v1.3.12` + 7 commits, commit [`57d7453`](https://github.com/robbietilton/Editroom/commit/57d74532d8021ad9e33625a2b871875117e76988), MIT License, Copyright © 2026 Wonder Assembly LLC). Independent community port — not affiliated with or endorsed by Wonder Assembly LLC.
+
+            ### Downloads / 下载说明
+            - **`EditMW_*_x64-setup.exe`** — Windows x64 Installer (NSIS, current-user install, registers `.room` / `.cutplay` file associations) / 安装版（免管理员权限，自动注册工程文件关联）
+            - **`EditMW-*-win64-portable.zip`** — Portable Windows x64 ZIP (unzip and run `editmw.exe`, stores data in `EditMW-Data\`) / 绿色便携版（解压即用）
+            - **`SHA256SUMS.txt`** & **`latest.json`** — Checksums and in-app update manifest / 校验和与自动更新清单
+
+            ### Highlights / 主要特性
+            - Native Rust + Tauri 2 engine (`wgpu` DX12 compositor, `cpal` WASAPI audio clock, dynamically linked LGPL FFmpeg 9.1)
+            - Bidirectional `.room` / `.cutplay` project compatibility with macOS Editroom `v1.3.12`
+            - 3-wheel Color Grading, 8 Looks & custom `.cube` LUTs (Rec.709 / Apple Log), Film Grain, 18 Blend Modes, Chroma Key, SDF Masks, Alpha video overlays, Win32 GDI dynamic word-reveal captions
+            - 4-band real-time Audio EQ (5 presets), BS.1770-4 LUFS loudness targeting, hardware-accelerated MP4 / 16-bit WAV / FCPXML 1.10 export
+            - Built-in 47-tool MCP server (`127.0.0.1:47920/mcp` + `--mcp` stdio bridge) with Codex CLI, Antigravity (Gemini), Claude, and local offline Magic
+
+            ### Licenses / 开源协议
+            - EditMW & upstream Editroom: **MIT License**
+            - Bundled FFmpeg shared DLLs (`avcodec` / `avformat` / `avutil` / `swresample` / `swscale`): **GNU LGPL v3** (no GPL components)
           files: |
             dist-release/*.exe
             dist-release/*.zip

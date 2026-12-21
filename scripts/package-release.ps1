@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Builds EditMW release artifacts:
     1) Portable Windows x64 folder + .zip (zero install, runs anywhere)
@@ -9,8 +9,9 @@ param(
     [switch]$SkipFrontend,
     [switch]$SkipReleaseCompile,
     [switch]$SkipNsis,
-    [string]$ReleaseBaseUrl = "https://github.com/editmw/editmw/releases/latest/download",
-    [string]$ReleaseNotes = "EditMW Windows x64 Release — GPU wgpu compositor, hardware MP4/WAV/FCPXML export, Codex CLI MCP & Magic."
+    [switch]$Offline,
+    [string]$ReleaseBaseUrl = "https://github.com/onestepchao/EditMW/releases/latest/download",
+    [string]$ReleaseNotes = "EditMW v0.1.0 — Initial Windows native port of Editroom (synced through upstream v1.3.12 / 57d7453)."
 )
 
 $ErrorActionPreference = "Stop"
@@ -39,7 +40,9 @@ if (-not $SkipFrontend) {
 # 2. Rust release binary (custom-protocol embeds dist/ directly into editmw.exe)
 if (-not $SkipReleaseCompile) {
     Write-Host "==> Building Rust release binary (editmw.exe)" -ForegroundColor Yellow
-    & (Join-Path $Root "scripts\cargo.cmd") build --release -p editmw --offline --features tauri/custom-protocol
+    $cargoArgs = @("build", "--release", "-p", "editmw", "--features", "tauri/custom-protocol")
+    if ($Offline) { $cargoArgs += "--offline" }
+    & (Join-Path $Root "scripts\cargo.cmd") @cargoArgs
     if ($LASTEXITCODE -ne 0) { throw "Cargo release build failed with exit code $LASTEXITCODE" }
 }
 
@@ -78,12 +81,15 @@ $ReadmeText = @"
 EditMW v$Version — Windows x64 Portable Edition
 ================================================
 
+Initial community Windows native port of macOS Editroom (synced through upstream v1.3.12 / 57d7453).
+Not affiliated with or endorsed by Wonder Assembly LLC.
+
 Quick Start:
   1. Double-click `editmw.exe` to launch EditMW (no installation required).
   2. Recovery snapshots & portable data are stored inside `.\EditMW-Data\`.
-  3. Supports `.room` & `.cutplay` project files (100% compatible with macOS Editroom).
-  4. MCP / Codex CLI: Click Magic or Settings -> Magic -> Connect to wire local Codex CLI,
-     or run `editmw.exe --mcp --from codex` as an MCP stdio bridge.
+  3. Supports `.room` & `.cutplay` project files (compatible with macOS Editroom v1.3.12).
+  4. MCP / AI Agents: Open Settings -> AI to connect Codex CLI or Antigravity (Gemini),
+     or run `editmw.exe --mcp --from codex` as an MCP stdio bridge (47 tools).
 
 Open-Source Licenses:
   - EditMW & upstream Editroom: MIT License (see LICENSE)
@@ -99,7 +105,9 @@ Compress-Archive -Path $PortableDir -DestinationPath $PortableZip -CompressionLe
 $NsisDest = $null
 if (-not $SkipNsis) {
     Write-Host "==> Building NSIS .exe Installer via Tauri bundler" -ForegroundColor Yellow
-    & (Join-Path $Root "scripts\npm.cmd") run tauri -- build --bundles nsis --no-sign -- --offline
+    $tauriArgs = @("run", "tauri", "--", "build", "--bundles", "nsis", "--no-sign")
+    if ($Offline) { $tauriArgs += @("--", "--offline") }
+    & (Join-Path $Root "scripts\npm.cmd") @tauriArgs
     if ($LASTEXITCODE -ne 0) { throw "Tauri NSIS build failed with exit code $LASTEXITCODE" }
     $NsisDir = Join-Path $Root "target\release\bundle\nsis"
     $FoundSetup = Get-ChildItem -Path $NsisDir -Filter "*.exe" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
