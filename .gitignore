@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-release/
+target/
+src-tauri/gen/schemas/
+*.log
+/vendor/ffmpeg/*/
+/vendor/ffmpeg/VERSION
+!/vendor/ffmpeg/README.md
+/tests/media/
+/tests/p*_window_capture.png
+/tests/p1_report.json

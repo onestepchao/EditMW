@@ -1,0 +1,19 @@
+[package]
+name = "editroom-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+base64.workspace = true
+dirs.workspace = true
+editroom-analysis.workspace = true
+editroom-audio.workspace = true
+editroom-core.workspace = true
+editroom-export.workspace = true
+editroom-media.workspace = true
+editroom-render.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

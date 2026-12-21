@@ -1,0 +1,18 @@
+[package]
+name = "editroom-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bytemuck = { workspace = true }
+parking_lot = { workspace = true }
+pollster = { workspace = true }
+raw-window-handle = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+wgpu = { workspace = true }
+windows-sys = { workspace = true }
+editroom-core = { workspace = true }
+editroom-media = { workspace = true }

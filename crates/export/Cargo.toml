@@ -1,0 +1,17 @@
+[package]
+name = "editroom-export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+cc = { workspace = true }
+
+[dependencies]
+editroom-audio = { workspace = true }
+editroom-core = { workspace = true }
+editroom-media = { workspace = true }
+editroom-render = { workspace = true }
+parking_lot = { workspace = true }
+serde = { workspace = true }
+uuid = { workspace = true }

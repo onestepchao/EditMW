@@ -1,0 +1,54 @@
+EditMW — Third-Party Open-Source Software Notices
+=================================================
+
+EditMW is an independent, community-maintained Windows native port of
+macOS Editroom. EditMW is not affiliated with, sponsored by, or endorsed
+by Wonder Assembly LLC or the original Editroom authors.
+
+EditMW is distributed under the MIT License (see LICENSE).
+It incorporates or dynamically links the following open-source software:
+
+----------------------------------------------------------------------
+1. Upstream Editroom (MIT License)
+----------------------------------------------------------------------
+Copyright (c) 2026 Wonder Assembly LLC
+https://github.com/robbietilton/Editroom
+
+EditMW is an initial Windows native port modeled after macOS Editroom
+(synced through v1.3.12 / commit 57d7453) and maintains bidirectional
+compatibility with `.room` and `.cutplay` project files.
+
+----------------------------------------------------------------------
+2. FFmpeg (GNU Lesser General Public License v3.0 / LGPL v2.1+)
+----------------------------------------------------------------------
+Copyright (c) the FFmpeg developers
+https://ffmpeg.org/
+
+EditMW dynamically links the following LGPL shared libraries at runtime:
+  - avcodec-63.dll
+  - avformat-63.dll
+  - avutil-61.dll
+  - swresample-7.dll
+  - swscale-10.dll
+
+No GPL-only components (such as x264 or x265) are included or linked.
+In accordance with the GNU LGPL (see FFMPEG_LGPL_LICENSE.txt), you are
+permitted to replace these shared DLLs in your EditMW installation or
+portable folder with your own interface-compatible modified LGPL builds
+of FFmpeg, and reverse engineering for debugging such modifications is
+not restricted.
+
+FFmpeg source code is available at:
+  https://ffmpeg.org/download.html
+  https://github.com/BtbN/FFmpeg-Builds (win64-lgpl-shared)
+
+----------------------------------------------------------------------
+3. Core Rust & Frontend Open-Source Libraries
+----------------------------------------------------------------------
+- Tauri v2 (MIT / Apache-2.0) — https://tauri.app
+- wgpu (MIT / Apache-2.0) — https://wgpu.rs
+- cpal (Apache-2.0) — https://github.com/RustAudio/cpal
+- serde / serde_json / uuid / png / dirs / parking_lot (MIT / Apache-2.0)
+- windows-sys (MIT / Apache-2.0) — https://github.com/microsoft/windows-rs
+- React / ReactDOM (MIT) — https://react.dev
+- Vite / TypeScript (MIT / Apache-2.0)

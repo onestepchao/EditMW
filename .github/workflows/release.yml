@@ -1,0 +1,68 @@
+name: Build & Release EditMW (Windows x64)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Fetch LGPL FFmpeg 9.1 shared SDK
+        shell: pwsh
+        run: ./scripts/fetch-ffmpeg.ps1
+
+      - name: Install frontend dependencies
+        shell: pwsh
+        run: npm ci
+
+      - name: Build UI and run Rust workspace tests
+        shell: pwsh
+        run: |
+          npm run build
+          $env:FFMPEG_DIR = "${{ github.workspace }}\vendor\ffmpeg\win64-lgpl-shared"
+          $env:PATH = "$env:FFMPEG_DIR\bin;$env:PATH"
+          cargo test --workspace
+
+      - name: Build Portable ZIP + NSIS .exe + latest.json
+        shell: pwsh
+        run: |
+          $env:FFMPEG_DIR = "${{ github.workspace }}\vendor\ffmpeg\win64-lgpl-shared"
+          $env:PATH = "$env:FFMPEG_DIR\bin;$env:PATH"
+          ./scripts/package-release.ps1 `
+            -ReleaseBaseUrl "https://github.com/${{ github.repository }}/releases/latest/download"
+
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: editmw-windows-x64
+          path: |
+            dist-release/*.exe
+            dist-release/*.zip
+            dist-release/SHA256SUMS.txt
+            dist-release/latest.json
+
+      - name: Publish GitHub Release (on tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist-release/*.exe
+            dist-release/*.zip
+            dist-release/SHA256SUMS.txt
+            dist-release/latest.json

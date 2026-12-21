@@ -1,0 +1,13 @@
+[package]
+name = "editroom-testgen"
+description = "Test media for Editroom's checks (port of scripts/make-test-clip.swift)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "make-test-clip"
+path = "src/main.rs"
+
+[dependencies]

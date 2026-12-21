@@ -1,0 +1,13 @@
+[package]
+name = "editroom-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cpal = { workspace = true }
+editroom-core = { workspace = true }
+editroom-media = { workspace = true }
+parking_lot = { workspace = true }
+serde = { workspace = true }
+uuid = { workspace = true }
