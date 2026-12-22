@@ -11,7 +11,7 @@ param(
     [switch]$SkipNsis,
     [switch]$Offline,
     [string]$ReleaseBaseUrl = "https://github.com/onestepchao/EditMW/releases/latest/download",
-    [string]$ReleaseNotes = "EditMW v0.1.0 — Initial Windows native port of Editroom (synced through upstream v1.3.12 / 57d7453)."
+    [string]$ReleaseNotes = "EditMW v0.1.1 — Tested and confirmed stable. / 已测试，运行稳定。"
 )
 
 $ErrorActionPreference = "Stop"

@@ -895,7 +895,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "editmw"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dirs",
  "editroom-analysis",
@@ -919,7 +919,7 @@ dependencies = [
 
 [[package]]
 name = "editroom-analysis"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dirs",
  "editroom-audio",
@@ -933,7 +933,7 @@ dependencies = [
 
 [[package]]
 name = "editroom-audio"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cpal",
  "editroom-core",
@@ -945,7 +945,7 @@ dependencies = [
 
 [[package]]
 name = "editroom-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -955,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "editroom-export"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cc",
  "editroom-audio",
@@ -969,7 +969,7 @@ dependencies = [
 
 [[package]]
 name = "editroom-magic"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dirs",
  "editroom-analysis",
@@ -984,7 +984,7 @@ dependencies = [
 
 [[package]]
 name = "editroom-mcp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "dirs",
@@ -1002,7 +1002,7 @@ dependencies = [
 
 [[package]]
 name = "editroom-media"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cc",
  "editroom-core",
@@ -1014,7 +1014,7 @@ dependencies = [
 
 [[package]]
 name = "editroom-render"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytemuck",
  "editroom-core",
@@ -1031,7 +1031,7 @@ dependencies = [
 
 [[package]]
 name = "editroom-testgen"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "either"
