@@ -3,7 +3,7 @@
 //!
 //! All `.room` JSON field names and Swift `JSONEncoder` wire conventions (uppercase UUIDs,
 //! Base64 bookmarks, Apple Reference Date timestamps, and alternating-array `captionFixes`)
-//! match macOS Editroom 1.3.12 so projects open losslessly on both platforms.
+//! match macOS Editroom 1.5.1 so projects open losslessly on both platforms.
 
 pub mod captions;
 pub mod color_grade;
@@ -37,7 +37,7 @@ pub use zoom_move::{AxisMove, ClipTransform, ZoomMode, ZoomMove};
 pub const PROJECT_EXTENSIONS: &[&str] = &["room", "cutplay"];
 
 /// The Mac release this port follows.
-pub const UPSTREAM_VERSION: &str = "1.3.12";
+pub const UPSTREAM_VERSION: &str = "1.5.1";
 
 pub fn is_project_file(path: &std::path::Path) -> bool {
     path.extension()

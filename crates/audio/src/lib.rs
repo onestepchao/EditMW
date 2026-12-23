@@ -35,12 +35,30 @@ struct ClockShared {
     sample_rate: u32,
     cursor_frames: AtomicU64,
     total_frames: AtomicU64,
+    loop_start_frames: AtomicU64,
+    loop_end_frames: AtomicU64,
     anchor: Mutex<(Instant, f64)>,
     clip: Mutex<Option<DecodedAudio>>,
     mix: Mutex<Option<TimelineMix>>,
     eq_filters: Mutex<HashMap<Uuid, EqualizerFilter>>,
     scrubber: Mutex<ScrubberState>,
     has_hw_stream: AtomicBool,
+}
+
+impl ClockShared {
+    /// Returns `(start_frame, end_frame)` for playback/looping clamped to `[0, total]`.
+    fn effective_bounds(&self, total: u64) -> (u64, u64) {
+        let total = total.max(1);
+        let raw_start = self.loop_start_frames.load(Ordering::Relaxed);
+        let raw_end = self.loop_end_frames.load(Ordering::Relaxed);
+        let end = if raw_end > 0 { raw_end.min(total) } else { total };
+        let start = raw_start.min(end);
+        if end > start {
+            (start, end)
+        } else {
+            (0, total)
+        }
+    }
 }
 
 /// Master audio output & sample-accurate playback clock supporting both single-clip mode and
@@ -56,10 +74,12 @@ impl AudioEngine {
         let default_rate = 48_000u32;
         let shared = Arc::new(ClockShared {
             playing: AtomicBool::new(false),
-            looping: AtomicBool::new(true),
+            looping: AtomicBool::new(false),
             sample_rate: default_rate,
             cursor_frames: AtomicU64::new(0),
             total_frames: AtomicU64::new((duration_sec.max(0.1) * default_rate as f64) as u64),
+            loop_start_frames: AtomicU64::new(0),
+            loop_end_frames: AtomicU64::new(0),
             anchor: Mutex::new((Instant::now(), 0.0)),
             clip: Mutex::new(None),
             mix: Mutex::new(None),
@@ -112,8 +132,14 @@ impl AudioEngine {
     }
 
     pub fn set_duration(&self, duration_sec: f64) {
-        let frames = (duration_sec.max(0.05) * self.shared.sample_rate as f64) as u64;
-        self.shared.total_frames.store(frames.max(1), Ordering::SeqCst);
+        let frames = ((duration_sec.max(0.05) * self.shared.sample_rate as f64) as u64).max(1);
+        self.shared.total_frames.store(frames, Ordering::SeqCst);
+        let cur = self.shared.cursor_frames.load(Ordering::Relaxed);
+        if cur > frames {
+            self.shared.cursor_frames.store(frames, Ordering::SeqCst);
+            let sec = frames as f64 / self.shared.sample_rate as f64;
+            *self.shared.anchor.lock() = (Instant::now(), sec);
+        }
     }
 
     pub fn set_clip(&self, clip: DecodedAudio, timeline_duration_sec: Option<f64>) {
@@ -147,7 +173,36 @@ impl AudioEngine {
     }
 
     pub fn set_looping(&self, looping: bool) {
-        self.shared.looping.store(looping, Ordering::Relaxed);
+        let pos = self.position_sec();
+        self.shared.looping.store(looping, Ordering::SeqCst);
+        let frame = (pos * self.shared.sample_rate as f64) as u64;
+        self.shared.cursor_frames.store(frame, Ordering::SeqCst);
+        *self.shared.anchor.lock() = (Instant::now(), pos);
+    }
+
+    pub fn is_looping(&self) -> bool {
+        self.shared.looping.load(Ordering::Relaxed)
+    }
+
+    /// Sets optional In/Out playback bounds (`None` uses the full timeline `[0, duration]`).
+    /// If currently looping past the new end bound, wraps immediately into `[start, end)`.
+    pub fn set_loop_range(&self, start_sec: Option<f64>, end_sec: Option<f64>) {
+        let sr = self.shared.sample_rate as f64;
+        let sf = start_sec.map(|s| (s.max(0.0) * sr) as u64).unwrap_or(0);
+        let ef = end_sec.map(|e| (e.max(0.0) * sr) as u64).unwrap_or(0);
+        self.shared.loop_start_frames.store(sf, Ordering::SeqCst);
+        self.shared.loop_end_frames.store(ef, Ordering::SeqCst);
+
+        if self.is_playing() && self.is_looping() {
+            let total = self.shared.total_frames.load(Ordering::Relaxed).max(1);
+            let (ls, le) = self.shared.effective_bounds(total);
+            let cur = self.shared.cursor_frames.load(Ordering::Relaxed);
+            if le > ls && cur >= le {
+                let wrapped = ls + (cur - ls) % (le - ls);
+                self.shared.cursor_frames.store(wrapped, Ordering::SeqCst);
+                *self.shared.anchor.lock() = (Instant::now(), wrapped as f64 / sr);
+            }
+        }
     }
 
     /// Triggers an 80 ms scrub sound snippet at `time_sec` (only audible while paused).
@@ -199,21 +254,27 @@ impl AudioEngine {
     }
 
     pub fn position_sec(&self) -> f64 {
-        let dur = self.duration_sec().max(0.001);
+        let sr = self.shared.sample_rate as f64;
+        let total = self.shared.total_frames.load(Ordering::Relaxed).max(1);
+        let dur = (total as f64 / sr).max(0.001);
         if !self.shared.playing.load(Ordering::Relaxed) {
-            return (self.shared.cursor_frames.load(Ordering::Relaxed) as f64
-                / self.shared.sample_rate as f64)
-                .min(dur);
+            return (self.shared.cursor_frames.load(Ordering::Relaxed) as f64 / sr).min(dur);
         }
+
+        let (ls_f, le_f) = self.shared.effective_bounds(total);
+        let ls = ls_f as f64 / sr;
+        let le = (le_f as f64 / sr).max(ls + 0.001);
 
         let (anchor_inst, anchor_sec) = *self.shared.anchor.lock();
         let elapsed = anchor_inst.elapsed().as_secs_f64();
         let mut t = anchor_sec + elapsed;
         if self.shared.looping.load(Ordering::Relaxed) {
-            // Smooth wrap without end-of-loop playhead flicker on silent timelines (upstream d340ae4)
-            t = t.rem_euclid(dur);
-        } else if t >= dur {
-            t = dur;
+            // Smooth wrap without end-of-loop playhead flicker on silent timelines (upstream d340ae4, b8a8599)
+            if t >= le {
+                t = ls + (t - ls).rem_euclid(le - ls);
+            }
+        } else if t >= le {
+            t = le;
         }
         t
     }
@@ -286,6 +347,9 @@ fn render_audio_f32(shared: &ClockShared, out: &mut [f32], channels: usize, dev_
     }
 
     let total = shared.total_frames.load(Ordering::Relaxed).max(1);
+    let looping = shared.looping.load(Ordering::Relaxed);
+    let (loop_start, loop_end) = shared.effective_bounds(total);
+    let loop_span = (loop_end - loop_start).max(1);
     let step_ratio = shared.sample_rate as f64 / dev_rate.max(1) as f64;
     let cur = shared.cursor_frames.load(Ordering::Relaxed);
     let inv_sr = 1.0 / shared.sample_rate as f64;
@@ -298,11 +362,20 @@ fn render_audio_f32(shared: &ClockShared, out: &mut [f32], channels: usize, dev_
                 let mut stereo = vec![0.0f32; out_frames * 2];
                 let mut done = 0usize;
                 while done < out_frames {
-                    let cur_at = (cur + ((done as f64) * step_ratio).round() as u64) % total;
+                    let raw_at = cur + ((done as f64) * step_ratio).round() as u64;
+                    let cur_at = if raw_at >= loop_end {
+                        if looping {
+                            loop_start + (raw_at - loop_start) % loop_span
+                        } else {
+                            break;
+                        }
+                    } else {
+                        raw_at
+                    };
                     let frames_left_before_wrap =
-                        (((total - cur_at) as f64 / step_ratio).ceil() as usize).max(1);
+                        (((loop_end - cur_at) as f64 / step_ratio).ceil() as usize).max(1);
                     let chunk = (out_frames - done).min(frames_left_before_wrap);
-                    if cur_at == 0 && done > 0 {
+                    if cur_at == loop_start && done > 0 {
                         for f in filters.values_mut() {
                             f.reset();
                         }
@@ -325,9 +398,18 @@ fn render_audio_f32(shared: &ClockShared, out: &mut [f32], channels: usize, dev_
                 }
             } else {
                 for i in 0..out_frames {
-                    let frame = (cur + (i as f64 * step_ratio) as u64) % total;
-                    let (l, r) = mix.sample_at(frame as f64 * inv_sr);
-                    let (lc, rc) = (l.clamp(-1.0, 1.0), r.clamp(-1.0, 1.0));
+                    let raw_frame = cur + (i as f64 * step_ratio) as u64;
+                    let (lc, rc) = if raw_frame >= loop_end && !looping {
+                        (0.0, 0.0)
+                    } else {
+                        let frame = if raw_frame >= loop_end {
+                            loop_start + (raw_frame - loop_start) % loop_span
+                        } else {
+                            raw_frame
+                        };
+                        let (l, r) = mix.sample_at(frame as f64 * inv_sr);
+                        (l.clamp(-1.0, 1.0), r.clamp(-1.0, 1.0))
+                    };
                     for ch in 0..channels {
                         out[i * channels + ch] = if ch == 0 { lc } else if ch == 1 { rc } else { 0.0 };
                     }
@@ -342,16 +424,25 @@ fn render_audio_f32(shared: &ClockShared, out: &mut [f32], channels: usize, dev_
     let clip_guard = shared.clip.try_lock();
     let samples = clip_guard.as_ref().and_then(|g| g.as_ref().map(|c| &c.samples));
     for i in 0..out_frames {
-        let src_frame = (cur + (i as f64 * step_ratio) as u64) % total;
-        let (l, r) = if let Some(buf) = samples {
-            let idx = (src_frame as usize) * 2;
-            if idx + 1 < buf.len() {
-                (buf[idx] * 0.25, buf[idx + 1] * 0.25)
+        let raw_frame = cur + (i as f64 * step_ratio) as u64;
+        let (l, r) = if raw_frame >= loop_end && !looping {
+            (0.0, 0.0)
+        } else {
+            let src_frame = if raw_frame >= loop_end {
+                loop_start + (raw_frame - loop_start) % loop_span
+            } else {
+                raw_frame
+            };
+            if let Some(buf) = samples {
+                let idx = (src_frame as usize) * 2;
+                if idx + 1 < buf.len() {
+                    (buf[idx] * 0.25, buf[idx + 1] * 0.25)
+                } else {
+                    (0.0, 0.0)
+                }
             } else {
                 (0.0, 0.0)
             }
-        } else {
-            (0.0, 0.0)
         };
         for ch in 0..channels {
             out[i * channels + ch] = if ch == 0 { l } else if ch == 1 { r } else { 0.0 };
@@ -361,13 +452,17 @@ fn render_audio_f32(shared: &ClockShared, out: &mut [f32], channels: usize, dev_
 }
 
 fn advance_cursor(shared: &ClockShared, mut cur: u64, out_frames: usize, step_ratio: f64, total: u64) {
+    let (loop_start, loop_end) = shared.effective_bounds(total);
+    let loop_span = (loop_end - loop_start).max(1);
     let advance = ((out_frames as f64) * step_ratio).round() as u64;
     cur += advance;
     if shared.looping.load(Ordering::Relaxed) {
-        cur %= total;
-    } else if cur >= total {
-        cur = total;
-        shared.playing.store(false, Ordering::Relaxed);
+        if cur >= loop_end {
+            cur = loop_start + (cur - loop_start) % loop_span;
+        }
+    } else if cur >= loop_end {
+        cur = loop_end;
+        shared.playing.store(false, Ordering::SeqCst);
     }
     shared.cursor_frames.store(cur, Ordering::Release);
     let sec = cur as f64 / shared.sample_rate as f64;
@@ -397,6 +492,43 @@ mod tests {
         let pos = engine.position_sec();
         engine.pause();
         assert!(pos > 1.32 && pos < 1.50, "expected clock ~1.37s, got {pos:.3}s");
+    }
+
+    #[test]
+    fn silent_loop_and_toggle_loop_behave_cleanly() {
+        // Silent timeline (no mix loaded) with short In/Out loop range
+        let engine = AudioEngine::new(2.0);
+        engine.set_loop_range(Some(0.5), Some(0.75));
+        engine.set_looping(true);
+        engine.seek(0.6);
+        engine.play();
+        // Wait > 1 full loop round (250ms) and confirm position stays inside [0.5, 0.75]
+        std::thread::sleep(Duration::from_millis(320));
+        let looped_pos = engine.position_sec();
+        assert!(
+            (0.5..=0.76).contains(&looped_pos),
+            "expected silent loop position in [0.5, 0.75], got {looped_pos:.3}"
+        );
+
+        // Turn loop OFF while playing: should stop at out point instead of wrapping
+        engine.set_looping(false);
+        std::thread::sleep(Duration::from_millis(320));
+        let stopped_pos = engine.position_sec();
+        assert!(
+            (stopped_pos - 0.75).abs() < 0.03,
+            "expected playback to stop at 0.75s with loop off, got {stopped_pos:.3}"
+        );
+        engine.pause();
+
+        // Shorten duration while playing (edit during playback) then pause & seek
+        engine.set_loop_range(None, None);
+        engine.seek(1.5);
+        engine.play();
+        engine.set_duration(1.0);
+        engine.pause();
+        assert!(engine.position_sec() <= 1.001);
+        engine.seek(0.25);
+        assert!((engine.position_sec() - 0.25).abs() < 0.02);
     }
 
     #[test]

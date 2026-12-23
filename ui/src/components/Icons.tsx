@@ -91,6 +91,18 @@ export function RepeatIcon({ size = 15, ...rest }: IconProps) {
   );
 }
 
+export function ScopesIcon({ size = 15, ...rest }: IconProps) {
+  return (
+    <svg {...base(size)} {...rest}>
+      <path d="M1.5 13.5 H14.5" />
+      <circle cx="3" cy="9.2" r="0.85" fill="currentColor" stroke="none" />
+      <circle cx="6.4" cy="5" r="0.85" fill="currentColor" stroke="none" />
+      <circle cx="9.6" cy="8" r="0.85" fill="currentColor" stroke="none" />
+      <circle cx="13" cy="3.6" r="0.85" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 export function FitHorizontalIcon({ size = 15, ...rest }: IconProps) {
   return (
     <svg {...base(size)} {...rest}>

@@ -86,17 +86,26 @@ export const api = {
   setInOut: (inPoint: number | null, outPoint: number | null) =>
     invoke<EditorSnapshot>("project_set_in_out", { inPoint, outPoint }),
 
-  playbackControl: (opts: { playing?: boolean; timeSec?: number; audibleScrub?: boolean }) =>
+  playbackControl: (opts: {
+    playing?: boolean;
+    timeSec?: number;
+    audibleScrub?: boolean;
+    looping?: boolean;
+  }) =>
     invoke<PlaybackStatus>("project_playback_control", {
       playing: opts.playing ?? null,
       timeSec: opts.timeSec ?? null,
       audibleScrub: opts.audibleScrub ?? null,
+      looping: opts.looping ?? null,
     }),
   playbackStatus: () => invoke<PlaybackStatus>("project_playback_status"),
   audioMeters: () => invoke<MeterSnapshot>("audio_meters"),
 
   renderProjectFrame: (timeSec: number, width: number, height: number, scrubbing: boolean) =>
     invoke<ArrayBuffer>("project_render_frame", { timeSec, width, height, scrubbing }),
+  setVideoScopesEnabled: (enabled: boolean) =>
+    invoke<void>("project_set_video_scopes", { enabled }),
+  videoScopes: () => invoke<ArrayBuffer>("project_video_scopes"),
 
   importMediaFiles: (paths: string[]) => invoke<MediaAsset[]>("import_media_files", { paths }),
   importSampleMedia: () => invoke<EditorSnapshot>("import_sample_media"),

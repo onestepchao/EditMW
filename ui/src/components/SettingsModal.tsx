@@ -793,7 +793,7 @@ export function SettingsModal({
                   </div>
                   <div>
                     Project Files: Bidirectional lossless <code>.room</code> &amp; <code>.cutplay</code>{" "}
-                    (upstream Editroom v{appInfo?.upstream ?? "1.3.12"} compatible · single-instance shell open)
+                    (upstream Editroom v{appInfo?.upstream ?? "1.5.1"} compatible · single-instance shell open)
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6 }}>
                     <button

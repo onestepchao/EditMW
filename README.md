@@ -12,7 +12,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square&logo=windows" alt="Windows x64" />
-  <img src="https://img.shields.io/badge/Upstream%20Parity-Editroom%20v1.3.12-6C5CE7?style=flat-square" alt="Upstream Editroom v1.3.12" />
+  <img src="https://img.shields.io/badge/Upstream%20Parity-Editroom%20v1.5.1-6C5CE7?style=flat-square" alt="Upstream Editroom v1.5.1" />
   <img src="https://img.shields.io/badge/Engine-Rust%20%2B%20Tauri%202%20%2B%20wgpu-EA580C?style=flat-square&logo=rust" alt="Rust + Tauri 2 + wgpu" />
   <img src="https://img.shields.io/badge/MCP-47%20Tools-10B981?style=flat-square" alt="47 MCP Tools" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
@@ -27,8 +27,8 @@
 > **EditMW** is an independent, community-maintained **initial Windows native port (`v0.1.0`)** inspired by and modeled after the open-source macOS video editor **[Editroom](https://github.com/robbietilton/Editroom)** (MIT License, Copyright © 2026 Wonder Assembly LLC).  
 > EditMW is **not affiliated with, sponsored by, or endorsed by** Wonder Assembly LLC or the original Editroom authors.
 >
-> - **Built From Upstream**: [Editroom `v1.3.12`](https://github.com/robbietilton/Editroom/releases/tag/v1.3.12) + 7 commits on `main` — commit [`57d7453`](https://github.com/robbietilton/Editroom/commit/57d74532d8021ad9e33625a2b871875117e76988) (`v1.3.12-7-g57d7453`, 2026-12-20)
-> - **Project Compatibility**: Bidirectional `.room` / `.cutplay` JSON compatibility with upstream Editroom `v1.3.12`
+> - **Built From Upstream**: [Editroom `v1.5.1`](https://github.com/robbietilton/Editroom/releases/tag/v1.5.1) — commit [`0cd03e9`](https://github.com/robbietilton/Editroom/commit/0cd03e9) (2026-12-22)
+> - **Project Compatibility**: Bidirectional `.room` / `.cutplay` JSON compatibility with upstream Editroom `v1.5.1`
 > - **Windows Stack**: Tauri 2 · Rust (`wgpu` 24 DX12 / `cpal` 0.15) · FFmpeg `9.1` (LGPL shared) · React 19 + TypeScript
 
 ---

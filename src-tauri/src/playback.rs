@@ -6,15 +6,18 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use editroom_analysis::load_cached_transcript;
 use editroom_audio::{AudioEngine, MeterSnapshot, MeterState};
 use editroom_core::{BlendMode, CaptionBlock, CaptionWord, ClipKind, MediaAsset, Project};
 use editroom_media::{MediaStore, PlaybackGate, VideoDecoder};
 use editroom_render::{
-    build_caption_layers, resolve_project_scene, CaptionLayer, ReframeWindow, SceneRenderer,
+    build_caption_layers, compute_video_scopes, resolve_project_scene, CaptionLayer, ReframeWindow,
+    SceneRenderer,
 };
 use parking_lot::Mutex;
 use uuid::Uuid;
@@ -33,6 +36,10 @@ pub struct ProjectPlayback {
     index_tx: Mutex<Sender<Uuid>>,
     /// 串行化整段混音重建，避免多次编辑同时重混。
     sync_lock: Mutex<()>,
+    /// Video scopes (Waveform / RGB Parade / Vectorscope): off by default, zero work when hidden.
+    scopes_enabled: AtomicBool,
+    latest_scopes: Mutex<Option<Vec<u8>>>,
+    last_scope_at: Mutex<Option<Instant>>,
 }
 
 impl ProjectPlayback {
@@ -63,6 +70,9 @@ impl ProjectPlayback {
             renderer: Mutex::new(None),
             index_tx: Mutex::new(index_tx),
             sync_lock: Mutex::new(()),
+            scopes_enabled: AtomicBool::new(false),
+            latest_scopes: Mutex::new(None),
+            last_scope_at: Mutex::new(None),
         }
     }
 
@@ -87,6 +97,7 @@ impl ProjectPlayback {
         }
         *self.project.lock() = project.clone();
         self.audio.set_duration(project.duration().max(0.05));
+        self.audio.set_loop_range(project.in_point, project.out_point);
         self.audio.load_project_mix(project, &self.media);
         self.set_caption_layers(rebuild_caption_layers(project));
     }
@@ -96,6 +107,7 @@ impl ProjectPlayback {
         let _guard = self.sync_lock.lock();
         *self.project.lock() = project.clone();
         self.audio.set_duration(project.duration().max(0.05));
+        self.audio.set_loop_range(project.in_point, project.out_point);
         self.set_caption_layers(rebuild_caption_layers(project));
     }
 
@@ -124,6 +136,13 @@ impl ProjectPlayback {
         } else {
             snapped
         }
+    }
+
+    pub fn set_looping(&self, looping: bool) {
+        let p = self.project.lock();
+        self.audio.set_loop_range(p.in_point, p.out_point);
+        drop(p);
+        self.audio.set_looping(looping);
     }
 
     pub fn set_playing(&self, playing: bool) {
@@ -176,6 +195,23 @@ impl ProjectPlayback {
         m.snapshot()
     }
 
+    /// Enables or disables video scopes measurement. When disabled, clears cached traces immediately.
+    pub fn set_scopes_enabled(&self, enabled: bool) {
+        self.scopes_enabled.store(enabled, Ordering::Relaxed);
+        if !enabled {
+            *self.latest_scopes.lock() = None;
+            *self.last_scope_at.lock() = None;
+        }
+    }
+
+    /// Returns the latest computed 3-plane 256×256 grayscale video scopes buffer, or empty when hidden.
+    pub fn latest_scopes(&self) -> Vec<u8> {
+        if !self.scopes_enabled.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
+        self.latest_scopes.lock().clone().unwrap_or_default()
+    }
+
     /// Evaluates all visible tracks & effects in `project` at timeline time `t` and renders an
     /// RGBA8 preview packet `[width_u32_le, height_u32_le, RGBA8...]` via `SceneRenderer`.
     pub fn render_project_frame(
@@ -186,6 +222,7 @@ impl ProjectPlayback {
         prefer_scrub_cache: bool,
     ) -> Result<Vec<u8>, String> {
         let mut project = self.project.lock().clone();
+        let hdr = project.hdr == Some(true);
         if let Some((cid, mode)) = *self.blend_preview.lock() {
             if let Some(c) = project.clips.iter_mut().find(|c| c.id == cid) {
                 let mut b = c.blend.unwrap_or_default();
@@ -215,7 +252,24 @@ impl ProjectPlayback {
         }
         let renderer = rend_guard.as_mut().unwrap();
         let bg = 10.0 / 255.0; // #0A0A0A
-        renderer.render_packet(out_w, out_h, [bg, bg, bg, 1.0], &layers)
+        let packet = renderer.render_packet(out_w, out_h, [bg, bg, bg, 1.0], &layers)?;
+
+        if self.scopes_enabled.load(Ordering::Relaxed) && packet.len() >= 8 {
+            let mut last_at = self.last_scope_at.lock();
+            let should_compute = prefer_scrub_cache
+                || last_at
+                    .map(|prev| prev.elapsed() >= Duration::from_millis(66))
+                    .unwrap_or(true);
+            if should_compute {
+                *last_at = Some(Instant::now());
+                drop(last_at);
+                if let Some(traces) = compute_video_scopes(&packet[8..], out_w, out_h, hdr) {
+                    *self.latest_scopes.lock() = Some(traces);
+                }
+            }
+        }
+
+        Ok(packet)
     }
 
     /// Renders any `Project` (live or hidden Magic draft) at `t` as a PNG for MCP `get_frame`.

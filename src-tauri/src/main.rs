@@ -1023,10 +1023,14 @@ async fn project_playback_control(
     playing: Option<bool>,
     time_sec: Option<f64>,
     audible_scrub: Option<bool>,
+    looping: Option<bool>,
 ) -> Result<PlaybackStatus, String> {
     let workspace = Arc::clone(&state.workspace);
     let playback = Arc::clone(&state.playback);
     run_blocking(move || {
+        if let Some(l) = looping {
+            playback.set_looping(l);
+        }
         if let Some(t) = time_sec {
             if audible_scrub.unwrap_or(false) && !playing.unwrap_or(false) {
                 playback.scrub(t.max(0.0), true);
@@ -1578,6 +1582,18 @@ async fn media_scrub_strip_frame(
 async fn audio_meters(state: State<'_, AppState>) -> Result<MeterSnapshot, String> {
     let playback = Arc::clone(&state.playback);
     run_blocking(move || playback.update_and_read_meters()).await
+}
+
+#[tauri::command]
+async fn project_set_video_scopes(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
+    state.playback.set_scopes_enabled(enabled);
+    Ok(())
+}
+
+#[tauri::command]
+async fn project_video_scopes(state: State<'_, AppState>) -> Result<Response, String> {
+    let playback = Arc::clone(&state.playback);
+    run_blocking(move || Response::new(playback.latest_scopes())).await
 }
 
 #[tauri::command]
@@ -2199,6 +2215,8 @@ fn main() {
             media_waveform,
             media_scrub_strip_frame,
             audio_meters,
+            project_set_video_scopes,
+            project_video_scopes,
             project_render_frame,
         ])
         .run(tauri::generate_context!())

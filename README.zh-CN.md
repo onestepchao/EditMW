@@ -12,7 +12,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/平台-Windows%2010%2F11%20x64-0078D6?style=flat-square&logo=windows" alt="Windows x64" />
-  <img src="https://img.shields.io/badge/上游对齐-Editroom%20v1.3.12-6C5CE7?style=flat-square" alt="上游 Editroom v1.3.12" />
+  <img src="https://img.shields.io/badge/上游对齐-Editroom%20v1.5.1-6C5CE7?style=flat-square" alt="上游 Editroom v1.5.1" />
   <img src="https://img.shields.io/badge/架构-Rust%20%2B%20Tauri%202%20%2B%20wgpu-EA580C?style=flat-square&logo=rust" alt="Rust + Tauri 2 + wgpu" />
   <img src="https://img.shields.io/badge/MCP-47%20工具-10B981?style=flat-square" alt="47 个 MCP 工具" />
   <img src="https://img.shields.io/badge/协议-MIT-blue?style=flat-square" alt="MIT License" />
@@ -27,8 +27,8 @@
 > **EditMW** 是基于开源 macOS 视频剪辑软件 **[Editroom](https://github.com/robbietilton/Editroom)**（MIT License, Copyright © 2026 Wonder Assembly LLC）制作的 **Windows 原生初版移植（`v0.1.0`）**。  
 > 本项目为独立社区移植版本，**与上游 Editroom 作者及 Wonder Assembly LLC 无官方从属、赞助或背书关系**。
 >
-> - **基于上游版本构建**：[Editroom `v1.3.12`](https://github.com/robbietilton/Editroom/releases/tag/v1.3.12) 及之后 `main` 分支 7 个提交 — commit [`57d7453`](https://github.com/robbietilton/Editroom/commit/57d74532d8021ad9e33625a2b871875117e76988)（`v1.3.12-7-g57d7453`，2026-12-20）
-> - **工程文件兼容**：`.room` / `.cutplay` 工程格式与上游 Editroom `v1.3.12` 保持双向兼容
+> - **基于上游版本构建**：[Editroom `v1.5.1`](https://github.com/robbietilton/Editroom/releases/tag/v1.5.1) — commit [`0cd03e9`](https://github.com/robbietilton/Editroom/commit/0cd03e9)（2026-12-22）
+> - **工程文件兼容**：`.room` / `.cutplay` 工程格式与上游 Editroom `v1.5.1` 保持双向兼容
 > - **Windows 构建栈**：Tauri 2 · Rust（`wgpu` 24 DX12 / `cpal` 0.15）· FFmpeg `9.1`（LGPL 动态库）· React 19 + TypeScript
 
 ---

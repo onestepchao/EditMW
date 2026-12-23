@@ -17,9 +17,11 @@ import {
   PauseIcon,
   PlayIcon,
   RepeatIcon,
+  ScopesIcon,
   StepBackIcon,
   StepForwardIcon,
 } from "./Icons";
+import { VideoScopesPanel } from "./VideoScopesPanel";
 
 type GlBlitter = {
   gl: WebGL2RenderingContext;
@@ -170,6 +172,28 @@ export function PreviewView({
 
   const [stageSize, setStageSize] = useState({ w: 800, h: 450 });
   const [zoom, setZoom] = useState<number | null>(null); // null = Fit
+  const [showScopes, setShowScopes] = useState(false);
+  const [scopesData, setScopesData] = useState<Uint8Array | null>(null);
+  const [scopesNonce, setScopesNonce] = useState(0);
+  const lastScopeFetchRef = useRef(0);
+  const scopesActive = showScopes && !fullscreen;
+
+  // Enable/disable Rust-side scopes computation; zero work when hidden
+  useEffect(() => {
+    api.setVideoScopesEnabled(scopesActive).catch(() => {});
+    if (!scopesActive) {
+      setScopesData(null);
+    } else {
+      lastScopeFetchRef.current = 0;
+      setScopesNonce((n) => n + 1);
+    }
+  }, [scopesActive]);
+
+  useEffect(() => {
+    return () => {
+      api.setVideoScopesEnabled(false).catch(() => {});
+    };
+  }, []);
 
   // Measure available stage size
   useEffect(() => {
@@ -183,7 +207,7 @@ export function PreviewView({
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [fullscreen]);
+  }, [fullscreen, scopesActive]);
 
   // Compute displayed frame dimensions
   const aspect = Math.max(0.1, project.width / Math.max(1, project.height));
@@ -216,6 +240,7 @@ export function PreviewView({
     if (!blitter || !canvas) return;
     if (project.clips.length === 0) {
       clearGlBlack(blitter);
+      setScopesData(null);
       return;
     }
 
@@ -227,6 +252,18 @@ export function PreviewView({
           if (!drawPacket(blitterRef.current, canvasRef.current, buf)) {
             clearGlBlack(blitterRef.current);
           }
+        }
+        if (scopesActive && !sourceHover) {
+          const now = performance.now();
+          if (!playing || now - lastScopeFetchRef.current >= 66) {
+            lastScopeFetchRef.current = now;
+            const raw = await api.videoScopes();
+            if (raw && raw.byteLength >= 256 * 256 * 3) {
+              setScopesData(new Uint8Array(raw));
+            }
+          }
+        } else if (sourceHover) {
+          setScopesData(null);
         }
       } catch {
         // ignore transient frame error
@@ -245,7 +282,7 @@ export function PreviewView({
     } else {
       run(playhead, renderW, renderH);
     }
-  }, [playhead, renderNonce, renderW, renderH, playing, project.clips.length, sourceHover]);
+  }, [playhead, renderNonce, scopesNonce, scopesActive, renderW, renderH, playing, project.clips.length, sourceHover]);
 
   const duration = useMemo(() => projectDuration(project), [project]);
 
@@ -396,7 +433,8 @@ export function PreviewView({
 
   return (
     <section className={`preview-panel ${fullscreen ? "fullscreen" : ""}`}>
-      <div className="preview-stage" ref={stageRef}>
+      <div className="preview-viewport-row">
+        <div className="preview-stage" ref={stageRef}>
         <div
           className="preview-frame-box"
           style={{
@@ -496,6 +534,10 @@ export function PreviewView({
             </div>
           )}
         </div>
+        </div>
+        {scopesActive && (
+          <VideoScopesPanel traces={sourceHover ? null : scopesData} hdr={project.hdr === true} />
+        )}
       </div>
 
       {/* Transport Bar */}
@@ -551,6 +593,15 @@ export function PreviewView({
           >
             <RepeatIcon size={14} />
           </button>
+          {!fullscreen && (
+            <button
+              className={`icon-btn sm ${showScopes ? "active" : ""}`}
+              onClick={() => setShowScopes((v) => !v)}
+              title="Video Scopes"
+            >
+              <ScopesIcon size={14} />
+            </button>
+          )}
 
           {/* Master L/R live audio meter */}
           <div className="meter-bars" title={`Master: ${meters ? meters.master.level.toFixed(1) : "-∞"} dBFS`}>

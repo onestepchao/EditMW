@@ -66,19 +66,16 @@ jobs:
           body: |
             ## EditMW ${{ github.ref_name }} — Windows x64
 
-            ### Test status / 测试状态
-            - **English:** This build has been tested in real editing sessions, including opening large projects, playback, and live slider edits. Runtime is stable.
-            - **中文：** 本版本已在实际剪辑流程中测试，包括打开大型工程、播放和拖动滑杆。测试运行稳定。
+            ### What's new / 本次更新
+            - Synced with upstream Editroom 1.5.1. `.room` / `.cutplay` projects stay compatible. / 已同步上游 Editroom 1.5.1，`.room` / `.cutplay` 工程继续兼容。
+            - Video scopes: waveform, RGB parade, and vectorscope beside the viewer. Off by default. / 预览旁新增视频示波器：波形、RGB 分量图和矢量示波器，默认关闭。
+            - Loop playback now follows In/Out points, and toggling Loop keeps picture and sound together. / 循环播放跟随入出点，开关 Loop 后画面和声音保持同步。
+            - Magic can use Claude Opus 5.6. / Magic 可选用 Claude Opus 5.6。
 
             ### Downloads / 下载说明
             - **`EditMW-*-win64-portable.zip`** — Portable Windows x64 ZIP (unzip and run `editmw.exe`, stores data in `EditMW-Data\`) / 绿色便携版（解压即用）
             - **`EditMW_*_x64-setup.exe`** — Windows x64 Installer (NSIS, current-user install, registers `.room` / `.cutplay` file associations) / 安装版（免管理员权限，自动注册工程文件关联）
             - **`SHA256SUMS.txt`** & **`latest.json`** — Checksums and in-app update manifest / 校验和与自动更新清单
-
-            ### What's fixed / 本次修复
-            - Opening large projects no longer freezes the window or spikes memory with one decoder thread per clip. / 打开大型工程时不再因每个片段各开解码线程而卡住窗口或内存暴涨。
-            - Live slider drags no longer rebuild the full timeline mix on the UI thread. / 拖动滑杆时不再在界面线程上重混整段时间线。
-            - Same-track clip overlaps are prevented. / 同一轨道上的片段不再互相重叠。
 
             ### Licenses / 开源协议
             - EditMW & upstream Editroom: **MIT License**

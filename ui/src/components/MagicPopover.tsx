@@ -31,8 +31,10 @@ const GEMINI_MODELS = [
 ];
 
 const CLAUDE_MODELS = [
-  { id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", efforts: ["low", "medium", "high"] },
-  { id: "claude-opus-4-6", name: "Claude Opus 4.6", efforts: ["low", "medium", "high"] },
+  { id: "claude-opus-5-6", name: "Claude Opus 5.6", efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { id: "claude-opus-5-5", name: "Claude Opus 5.5", efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", efforts: ["low", "medium", "high", "xhigh", "max"] },
+  { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", efforts: ["low", "medium", "high", "xhigh", "max"] },
 ];
 
 const ALL_TABS: { id: MagicTab; label: string; color: string }[] = [

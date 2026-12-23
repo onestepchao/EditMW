@@ -79,6 +79,9 @@ export default function App() {
   const [loop, setLoop] = useState(false);
   const [tool, setTool] = useState<EditorTool>("move");
   const [thumbnails, setThumbnails] = useState(true);
+  const [followPlayhead, setFollowPlayhead] = useState(
+    () => readPref("editmw.followPlayhead", "1") === "1",
+  );
   const [snapping, setSnapping] = useState(true);
   const [sticky, setSticky] = useState(true);
   const [skimming, setSkimming] = useState(false);
@@ -300,6 +303,11 @@ export default function App() {
     return () => unlisten?.();
   }, [applySnapshot, showToast]);
 
+  // Keep Rust AudioEngine loop flag in sync immediately when toggled (paused or playing)
+  useEffect(() => {
+    api.playbackControl({ looping: loop }).catch(() => {});
+  }, [loop]);
+
   // Real-time playback polling & audio meters
   useEffect(() => {
     if (!playing) return;
@@ -315,13 +323,14 @@ export default function App() {
           project.outPoint !== undefined
             ? project.outPoint
             : Math.max(dur, 0.1);
-        const startLimit = project.inPoint ?? 0;
-        if (dur > 0 && st.timeSec >= endLimit) {
+        if (!st.playing && !loop) {
+          setPlaying(false);
+          setPlayhead(st.timeSec);
+        } else if (dur > 0 && st.timeSec >= endLimit) {
           if (loop) {
-            await api.playbackControl({ playing: true, timeSec: startLimit });
-            setPlayhead(startLimit);
+            setPlayhead(st.timeSec);
           } else {
-            await api.playbackControl({ playing: false, timeSec: endLimit });
+            await api.playbackControl({ playing: false, timeSec: endLimit, looping: false });
             setPlaying(false);
             setPlayhead(endLimit);
           }
@@ -376,14 +385,14 @@ export default function App() {
     setPlaying(next);
     setPlayhead(startT);
     try {
-      await api.playbackControl({ playing: next, timeSec: startT });
+      await api.playbackControl({ playing: next, timeSec: startT, looping: loop });
       if (!next) {
         setMeters(EMPTY_METERS);
       }
     } catch {
       // ignore
     }
-  }, [playing, playhead, project]);
+  }, [playing, playhead, project, loop]);
 
   const handleStepFrames = useCallback(
     (delta: number) => {
@@ -938,8 +947,10 @@ export default function App() {
         project={project}
         palette={palette}
         playhead={playhead}
+        playing={playing}
         selection={selection}
         tool={tool}
+        followPlayhead={followPlayhead}
         thumbnails={thumbnails}
         snapping={snapping}
         sticky={sticky}
@@ -953,6 +964,17 @@ export default function App() {
         onSetScrollX={setScrollX}
         onZoomToFit={handleZoomToFit}
         onSetTool={setTool}
+        onToggleFollowPlayhead={() =>
+          setFollowPlayhead((v) => {
+            const next = !v;
+            try {
+              localStorage.setItem("editmw.followPlayhead", next ? "1" : "0");
+            } catch {
+              // ignore
+            }
+            return next;
+          })
+        }
         onToggleThumbnails={() => setThumbnails((v) => !v)}
         onToggleSnapping={() => setSnapping((v) => !v)}
         onToggleSticky={() => setSticky((v) => !v)}

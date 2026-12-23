@@ -11,7 +11,7 @@ param(
     [switch]$SkipNsis,
     [switch]$Offline,
     [string]$ReleaseBaseUrl = "https://github.com/onestepchao/EditMW/releases/latest/download",
-    [string]$ReleaseNotes = "EditMW v0.1.1 — Tested and confirmed stable. / 已测试，运行稳定。"
+    [string]$ReleaseNotes = "EditMW v0.1.2 — Synced with Editroom 1.5.1. / 已同步 Editroom 1.5.1。"
 )
 
 $ErrorActionPreference = "Stop"
@@ -81,13 +81,13 @@ $ReadmeText = @"
 EditMW v$Version — Windows x64 Portable Edition
 ================================================
 
-Initial community Windows native port of macOS Editroom (synced through upstream v1.3.12 / 57d7453).
+Initial community Windows native port of macOS Editroom (synced through upstream v1.5.1 / 0cd03e9).
 Not affiliated with or endorsed by Wonder Assembly LLC.
 
 Quick Start:
   1. Double-click `editmw.exe` to launch EditMW (no installation required).
   2. Recovery snapshots & portable data are stored inside `.\EditMW-Data\`.
-  3. Supports `.room` & `.cutplay` project files (compatible with macOS Editroom v1.3.12).
+  3. Supports `.room` & `.cutplay` project files (compatible with macOS Editroom v1.5.1).
   4. MCP / AI Agents: Open Settings -> AI to connect Codex CLI or Antigravity (Gemini),
      or run `editmw.exe --mcp --from codex` as an MCP stdio bridge (47 tools).
 

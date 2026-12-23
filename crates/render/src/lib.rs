@@ -2,10 +2,12 @@
 
 pub mod grade_cube;
 pub mod scene;
+pub mod scopes;
 pub mod text;
 
 pub use grade_cube::{bake_combined_lut, built_in_look_names, CubeLut};
 pub use scene::{resolve_project_scene, LayerSource, ReframeWindow, SceneLayer, SceneRenderer};
+pub use scopes::{compute_video_scopes, SCOPE_PLANE_SIZE, SCOPE_SIDE, SCOPE_TOTAL_BYTES};
 pub use text::{build_caption_layers, render_caption_bitmap, render_text_clip, CaptionLayer, RgbaBitmap};
 
 use std::sync::Arc;

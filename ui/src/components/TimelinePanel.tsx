@@ -77,8 +77,10 @@ type TimelinePanelProps = {
   project: Project;
   palette: Palette;
   playhead: number;
+  playing: boolean;
   selection: string[];
   tool: EditorTool;
+  followPlayhead: boolean;
   thumbnails: boolean;
   snapping: boolean;
   sticky: boolean;
@@ -92,6 +94,7 @@ type TimelinePanelProps = {
   onSetScrollX: (x: number) => void;
   onZoomToFit: () => void;
   onSetTool: (t: EditorTool) => void;
+  onToggleFollowPlayhead: () => void;
   onToggleThumbnails: () => void;
   onToggleSnapping: () => void;
   onToggleSticky: () => void;
@@ -160,8 +163,10 @@ export function TimelinePanel(props: TimelinePanelProps) {
     project,
     palette,
     playhead,
+    playing,
     selection,
     tool,
+    followPlayhead,
     thumbnails,
     snapping,
     sticky,
@@ -175,6 +180,7 @@ export function TimelinePanel(props: TimelinePanelProps) {
     onSetScrollX,
     onZoomToFit,
     onSetTool,
+    onToggleFollowPlayhead,
     onToggleThumbnails,
     onToggleSnapping,
     onToggleSticky,
@@ -215,6 +221,7 @@ export function TimelinePanel(props: TimelinePanelProps) {
     null,
   );
   const dragRef = useRef<DragOp | null>(null);
+  const followPausedRef = useRef(false);
 
   const layout = useMemo(() => buildTimelineRows(project), [project]);
   const hasNamedTrack = useMemo(
@@ -226,6 +233,25 @@ export function TimelinePanel(props: TimelinePanelProps) {
   );
   const headerWidth = hasNamedTrack ? 228 : 176;
   const totalDur = useMemo(() => Math.max(20, projectDuration(project) + 8), [project]);
+
+  // Reset temporary manual-scroll pause whenever playback starts or Follow is turned on
+  useEffect(() => {
+    if (playing && followPlayhead) {
+      followPausedRef.current = false;
+    }
+  }, [playing, followPlayhead]);
+
+  // Smoothly scroll timeline tracks to keep playhead centered once past the midline
+  useEffect(() => {
+    if (!playing || !followPlayhead || followPausedRef.current) return;
+    const absX = playhead * pps;
+    const halfW = canvasSize.w * 0.5;
+    const maxScroll = Math.max(0, totalDur * pps - canvasSize.w);
+    const target = absX > halfW ? Math.min(maxScroll, absX - halfW) : 0;
+    if (Math.abs(target - scrollX) >= 0.5) {
+      onSetScrollX(target);
+    }
+  }, [playing, followPlayhead, playhead, pps, canvasSize.w, totalDur, scrollX, onSetScrollX]);
 
   // Preload thumbnails & waveforms for clips currently on the timeline.
   // Always attaches to deduplicated promises so React 19 StrictMode double-mounts never miss redraws.
@@ -1137,6 +1163,7 @@ export function TimelinePanel(props: TimelinePanelProps) {
       onSetPps(nextPps);
       onSetScrollX(Math.max(0, anchorT * nextPps - anchorX));
     } else if (Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.shiftKey) {
+      if (playing) followPausedRef.current = true;
       const delta = Math.abs(e.deltaX) > 0 ? e.deltaX : e.deltaY;
       onSetScrollX(Math.max(0, scrollX + delta));
     } else {
@@ -1208,6 +1235,7 @@ export function TimelinePanel(props: TimelinePanelProps) {
 
   const startScrollbarDrag = (e: React.MouseEvent) => {
     e.preventDefault();
+    if (playing) followPausedRef.current = true;
     const bar = e.currentTarget.parentElement!.getBoundingClientRect();
     const startX = e.clientX;
     const initScroll = scrollX;
@@ -1294,6 +1322,13 @@ export function TimelinePanel(props: TimelinePanelProps) {
 
         <div style={{ flex: 1 }} />
 
+        <button
+          className={`toggle-chip ${followPlayhead ? "on" : ""}`}
+          onClick={onToggleFollowPlayhead}
+          title="Follow Playhead (keep timeline scrolling smoothly with playhead)"
+        >
+          Follow
+        </button>
         <button
           className={`toggle-chip ${thumbnails ? "on" : ""}`}
           onClick={onToggleThumbnails}
